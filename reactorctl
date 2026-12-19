@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Local commands. Never send control actions to the HTTP gateway."""
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+root=Path(__file__).resolve().parent
+sys.path.insert(0,str(root/'src'))
+from reactor.catalog import catalog, route_target
+
+runtime=Path(os.getenv('XDG_RUNTIME_DIR','/run/user/'+str(os.getuid())))/'omarchy-reactor-ai-router'
+
+
+class Unix(http.client.HTTPConnection):
+    def connect(self):
+        self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(runtime/'control.sock'))
+
+
+def control(action='status',value='',generation=None):
+    conn=Unix('localhost',timeout=75 if action in ('source-link','source-unlink','source-batch') else 25)
+    data=None
+    if action!='status':
+        data=json.dumps(dict(action=action,value=value,generation=generation or control()['generation']))
+    conn.request('POST' if data else 'GET','/action' if data else '/status',data,
+                 {'Content-Type':'application/json'})
+    res=conn.getresponse()
+    result=json.loads(res.read(8*1024*1024 if action in ('source-list','source-hub') else 262144))
+    if res.status!=200:
+        raise ValueError(result.get('error',{}).get('code','failed'))
+    return result
+
+
+def chat(model,prompt):
+    conn=http.client.HTTPConnection('127.0.0.1',control().get('port',19480),timeout=610)
+    token=(root/'private/api.key').read_text().strip()
+    body=dict(model=model,stream=True,messages=[dict(role='user',content=prompt)])
+    conn.request('POST','/v1/chat/completions',json.dumps(body),
+        {'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+    res=conn.getresponse()
+    if res.status!=200:
+        raise ValueError(res.read(512).decode())
+    print(res.getheader('X-Reactor-Model'),file=sys.stderr)
+    for line in res:
+        if line.startswith(b'data:'):
+            if line[5:].strip()==b'[DONE]':
+                print()
+                return
+            for item in json.loads(line[5:]).get('choices',[]):
+                print(item.get('delta',{}).get('content') or '',end='',flush=True)
+    raise ValueError('stream interrupted')
+
+
+def device_summary(state):
+    """Expose only local display fields to the Agents panel."""
+    import re
+    active={r['model'] for r in state['active']}
+    result=[]
+    for d in state.get('devices',[])[:33]:
+        name=d['name']
+        short=re.sub(r'^(?:(?:AMD|Intel|NVIDIA|Radeon|GeForce|Ryzen|Core|Graphics|AI|PRO)\s+)+','',name)
+        if d['kind']=='CPU':
+            short=re.sub(r'^\d+\s+(?=HX|HS|H |U )','',short)
+        if short==d['kind']:
+            short=''
+        models=[dict(name=m['name'],used=m['used'],estimated=m['estimated'],
+                     shared=m.get('shared',0),active=m['name'] in active) for m in d['models'][:64]]
+        result.append(dict(kind=d['kind'],name=name,shortName=short,total=d['total'],
+                           used=d['used'],models=models))
+    return result
+
+
+def model_catalog(state):
+    return catalog(state['models'],state['cloud']=='connected')
+
+
+def launch_pi(agent=False, test=False):
+    import shlex
+    import tempfile
+    state=control()
+    selected='auto' if test else state['mode']
+    entries=model_catalog(state)
+    models={m['id']:m for m in entries}
+    if selected not in models:
+        raise ValueError('model unavailable')
+    if agent is None:
+        work=Path.home()/'Work'
+        os.chdir(work if work.is_dir() else Path.home())
+    if agent and not models[selected]['tools']:
+        raise ValueError('choose auto or a tool-capable model')
+    if test and (state['jevEnabled'] or any(m['role']=='cloud' for m in state['models'])):
+        raise ValueError('disable JEV and cloud models before the local check')
+    endpoint='http://127.0.0.1:'+str(state.get('port',19480))+'/v1'
+    def spec(m):
+        name=m['id']
+        return dict(id=name,name=name,label=f"({route_target(m)})",
+            api='openai-completions',baseUrl=endpoint,input=['text'],reasoning=False,
+            cost=dict(input=0,output=0,cacheRead=0,cacheWrite=0),
+            contextWindow=m['ctx'],maxTokens=min(m['ctx']//4,4096),
+            compat=dict(supportsStore=False,supportsDeveloperRole=False,supportsReasoningEffort=False))
+    provider=dict(name='Reactor',apiKey='!cat -- '+shlex.quote(str(root/'private/api.key')),
+        api='openai-completions',baseUrl=endpoint,models=[spec(m) for m in entries])
+    # Keep concurrent chat-only sessions separate from tool-enabled Pi sessions.
+    overlay=runtime/('pi-chat.ts' if agent is False else 'pi-agent.ts')
+    tool_ids=[m['id'] for m in entries if m['tools'] and agent is not False]
+    with tempfile.NamedTemporaryFile('w',dir=runtime,delete=False) as f:
+        f.write('export default function(pi) {\n')
+        f.write('  pi.registerProvider("reactor", '+json.dumps(provider)+');\n')
+        f.write('  const capable = new Set('+json.dumps(tool_ids)+');\n')
+        f.write('''  let allowed = [];
+  function update(model) {
+    pi.setActiveTools(model?.provider === "reactor" && capable.has(model.id) ? allowed : []);
+  }
+  pi.on("session_start", (_, ctx) => {
+    allowed = pi.getActiveTools();
+    update(ctx.model);
+  });
+  pi.on("model_select", event => update(event.model));
+}
+''')
+    os.replace(f.name,overlay)
+    args=['pi','--offline','--no-extensions','--extension',str(overlay),'--provider','reactor',
+          '--model',selected,'--models','reactor/*','--no-mcp','--no-context-files','--no-approve',
+          '--no-skills','--no-prompt-templates']
+    if agent is False:
+        args+=['--no-tools','--system-prompt','You are a helpful chat assistant. Reply in the language used by the user.']
+    if test:
+        args+=['--no-session','-p','Write the numbers from 1 to 3.']
+    os.execvp('pi',args)
+
+
+def copy_token(generation):
+    import hashlib, secrets, subprocess
+    token='rct_'+secrets.token_urlsafe(32)
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    result=control('token-add',digest,generation)
+    try:
+        subprocess.run(['/usr/bin/wl-copy','--sensitive','--type','text/plain'],
+                       input=token.encode(),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                       check=True,timeout=5)
+    except (OSError,subprocess.SubprocessError):
+        control('token-revoke',digest[:12],result['generation'])
+        raise ValueError('clipboard unavailable') from None
+    return result
+
+
+def wired_interface(name,root=Path('/sys/class/net')):
+    """Identify Ethernet devices and bond masters independently of their names."""
+    device=root/name
+    try:
+        if (device/'bonding').is_dir():
+            return True
+        return ((device/'device').exists() and not (device/'wireless').exists() and
+                not (device/'phy80211').exists() and (device/'type').read_text().strip()=='1')
+    except OSError:
+        return False
+
+
+def copy_network_token(generation):
+    import subprocess
+    token=control('network-read','',generation)['token']
+    try:
+        subprocess.run(['/usr/bin/wl-copy','--sensitive','--type','text/plain'],input=token.encode(),
+                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=5)
+    except (OSError,subprocess.SubprocessError):
+        raise ValueError('clipboard unavailable') from None
+    return control()
+
+
+def save_jev_key(generation=None):
+    import getpass, re
+    if sys.stdin.isatty():
+        key=getpass.getpass('TypeSafe API key: ').strip()
+    else:
+        raw=sys.stdin.buffer.read(515)
+        if len(raw)>514 or not raw.isascii():
+            raise ValueError('invalid key')
+        key=raw.decode('ascii').strip()
+    if not re.fullmatch(r'[a-zA-Z0-9_.=-]{16,512}',key):
+        raise ValueError('invalid key')
+    from reactor.native import atomic
+    state=control()
+    if generation and state['generation']!=generation:
+        raise ValueError('refresh')
+    if state['jev']=='missing' and state['jevEnabled']:
+        control('jev-enabled','off',state['generation'])
+    atomic(root/'private/jev.key',key)
+    return control('jev-retry','',state['generation'])
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('action',choices=['status','devices','key-path','network-on','network-off','network-info','network-rotate','network-copy','network-read','select','source-list','source-hub','source-batch','source-cancel','source-folder','source-enable','source-disable','source-link','source-unlink','source-add','source-allow','source-pause','source-resume','source-remove','connect','disconnect','cancel','ask','models','chat','agent','pi','check-pi','policy','explain','jev-enabled','jev-retry','jev-key','token-create','token-revoke'])
+    parser.add_argument('value',nargs='?',default='')
+    parser.add_argument('--generation')
+    parser.add_argument('--model',default='default')
+    args=parser.parse_args()
+    try:
+        if args.action=='devices':
+            print(json.dumps(device_summary(control()),ensure_ascii=False))
+        elif args.action=='key-path':
+            print(root/'private/api.key')
+        elif args.action=='pi':
+            launch_pi(agent=None)
+        elif args.action in ('chat','agent','check-pi'):
+            launch_pi(args.action=='agent',args.action=='check-pi')
+        elif args.action=='network-info':
+            data=control('network-info')
+            for row in data['interfaces']:
+                row['wired']=wired_interface(row['name'])
+            print(json.dumps(data))
+        elif args.action=='network-copy':
+            print(json.dumps(copy_network_token(args.generation)))
+        elif args.action=='token-create':
+            print(json.dumps(copy_token(args.generation),ensure_ascii=False))
+        elif args.action=='jev-key':
+            result=save_jev_key(args.generation)
+            if not sys.stdin.isatty():
+                print(json.dumps(result))
+        elif args.action=='policy':
+            change=json.loads(sys.stdin.buffer.read(8192))
+            print(json.dumps(control('policy',change,args.generation),ensure_ascii=False))
+        elif args.action=='ask':
+            chat(args.model,args.value or sys.stdin.read())
+        elif args.action=='models':
+            for model in model_catalog(control()):
+                print(model['id'],model['role'],model['ctx'])
+        else:
+            print(json.dumps(control(args.action,args.value,args.generation),ensure_ascii=False))
+    except (OSError,ValueError,KeyError,http.client.HTTPException) as err:
+        print('Reactor:',err,file=sys.stderr)
+        sys.exit(1)

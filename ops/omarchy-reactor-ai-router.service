@@ -1,0 +1,24 @@
+[Unit]
+Description=Reactor local AI router and native model pool
+After=basic.target
+StartLimitBurst=4
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/omarchy-reactor-ai-router
+Environment=PYTHONPATH=%h/Projects/omarchy-reactor-ai-router/src
+Environment=PATH=%h/.local/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/opt/rocm/bin
+UnsetEnvironment=OPENAI_API_KEY CODEX_API_KEY NEXORA_CODEX_ACCESS_TOKEN CODEX_HOME OMARCHY_AGENT_CODEX_HOME
+ExecStart=%h/Projects/omarchy-reactor-ai-router/.venv/bin/python -B -m reactor.app
+RuntimeDirectory=omarchy-reactor-ai-router
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+UMask=0077
+Restart=on-failure
+RestartSec=4
+KillMode=mixed
+TimeoutStopSec=25
+
+[Install]
+WantedBy=default.target

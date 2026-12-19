@@ -1,0 +1,10 @@
+/.venv/
+/private/
+/runtime/
+/models/
+/archive/
+/worktrees/
+__pycache__/
+*.pyc
+*.log
+.env
