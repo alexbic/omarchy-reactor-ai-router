@@ -1,8 +1,87 @@
-# omarchy-reactor-ai-router
+# Reactor AI Router
 
-Reactor 0.9.0 добавляет в **Omarchy Agents** панель управления моделями и единый локальный API для Pi и других клиентов. Выберите модель вручную или доверьте выбор AUTO. Нативная служба запускает локальные модели по запросу через llama-swap и llama.cpp. Локальные генераторы изображений и видео используют отдельные движки. Docker для этого не нужен.
+Choose a model in Pi or send requests to one local API. Reactor adds a settings panel to **Omarchy Agents** with live memory usage, model filters and editable AUTO routing rules. It runs as a user service and adds no tray icon. English and Russian UI.
 
-**Статус проекта.** [Исходный код опубликован на GitHub](https://github.com/alexbic/omarchy-reactor-ai-router). Плагин пока устанавливается вручную. Заявка в каталог Omarchy не подавалась. В репозиторий не входят движки, веса, ключи и конфигурация конкретного компьютера.
+![Reactor in Omarchy with GPU, iGPU, CPU and model selection](preview.png)
+
+[See the AUTO settings](docs/auto.png) · [Русское руководство](#руководство-на-русском) · [MIT license](LICENSE)
+
+Both screenshots show the QML interface with sample devices and models. No model weights, accounts or inference engines are bundled.
+
+## Requirements
+
+- Omarchy Quattro with the stock Agents panel, Quickshell and user systemd. The installer checks the installed Agents source before integration. A different panel revision or local edits can block setup.
+- Python 3.11+ with venv and pip, Git, Pi (`pi` on PATH), and the standard Omarchy utilities including `jq` and `wl-copy`. [Python packages](requirements.txt) are installed in a separate environment. If the built-in Agents files are missing, the panel installer can request a reinstall of the Omarchy package through pacman.
+- For local text inference, install a compatible model with Omarchy Local AI or use native mode with your own `llama-server` and `llama-swap`. Empty installations can open settings but cannot generate text with AUTO until a compatible local profile participates.
+- Optional services include supported Omarchy Agents providers, TypeSafe JEV for routing and Hugging Face for discovery and downloads. Native image and video models need compatible weights, stable-diffusion.cpp for images, or PyTorch, [Diffusers dependencies](requirements-video.txt) and FFmpeg with libx264 for video. Third-party software and weights retain their own licenses.
+
+## Installation
+
+**Manual setup required.** Review the code before enabling it. Run as your desktop user inside an unlocked Omarchy session. Keep existing manual installations on their current update path. The marketplace and manual installations share a plugin ID, command and service name.
+
+```bash
+omarchy plugin add https://github.com/alexbic/omarchy-reactor-ai-router.git
+cd ~/.config/omarchy/plugins/io.github.alexbic.reactor-ai-router
+python3 -B ops/marketplace.py check
+```
+
+Choose **one** command for the first installation.
+
+```bash
+# Use installed Omarchy Local AI text models and their own runtimes
+python3 -B ops/marketplace.py install
+
+# Alternatively, manage GGUF files and optional media engines directly
+python3 -B ops/marketplace.py install --native
+```
+
+Native mode accepts `--server /absolute/path/to/llama-server --swap /absolute/path/to/llama-swap`. Choose models in **Manage models**. Newly linked GGUF files start in manual mode. Enable AUTO in each model's settings and describe its job. In the default Omarchy mode installed text recipes start with editable generic AUTO descriptions. Large models still need to fit in memory.
+
+Running `install` creates a private data directory, two local keys, a user systemd unit and a `~/.local/bin/reactorctl` link. It starts the service, enables the panel, creates or updates a user clone of Agents, enables that clone and may restart the shell. This changes the active Agents widget. It leaves system QML intact. Existing unrelated launchers, units and unrecognized edits to managed panel files stop installation. Back up a customized Agents clone before proceeding.
+
+Open **Omarchy Agents → Reactor**. Choose the gear for settings or the terminal for Pi. Verify with `~/.local/bin/reactorctl models`. Local endpoints include `GET /v1/models`, `POST /v1/chat/completions` and stateless `POST /v1/responses` at `http://127.0.0.1:19480`.
+
+### Hardware and providers
+
+The dashboard reads CPU, DRM and available NVIDIA memory counters. Omarchy Local AI controls its own device placement. Native mode discovers CUDA, ROCm and Vulkan backends at pool startup. New GGUF links prefer a matched dedicated GPU, then integrated graphics, then CPU. Missing drivers or ambiguous cards can leave only CPU available. Restart after hardware changes. Manual `devices` rules override discovery. Memory estimates and GPU labels depend on the driver.
+
+**Manage models → Cloud** lists supported providers detected through Agents. Codex and Claude Code need their respective signed-in CLIs. OpenRouter, DeepSeek, Fireworks, MiniMax, ZAI and Synthetic use compatible OpenCode and Pi integrations. A provider's presence in Agents alone does not guarantee a usable model catalog. Enable a model explicitly for owner use. Cloud grants pause on service restart. Reconnect from the panel. Cloud AUTO requires an explicit directive such as `Cloud: summarize this` and a participating model.
+
+Local apps on this machine can use the loopback API without a token. Remote access, cloud inference and JEV start off. Enabling JEV can send a filtered request excerpt and model descriptions to TypeSafe, including for loopback callers. Cloud executors can receive the conversation. Use `X-Reactor-Local-Only: 1` from the first request for local processing. Network access uses a separate token and plain HTTP. Keep it on a trusted network. Review the provider, download and privacy sections below before enabling optional services.
+
+### Updates
+
+```bash
+omarchy plugin update io.github.alexbic.reactor-ai-router
+cd ~/.config/omarchy/plugins/io.github.alexbic.reactor-ai-router
+python3 -B ops/marketplace.py check
+python3 -B ops/marketplace.py install
+```
+
+Existing setup files and loader choice are preserved. Marketplace paths for `private/`, `runtime/` and `.venv/` below are relative to `~/.local/share/omarchy-reactor-ai-router/`. Keep runtime binaries and symlinks outside the plugin checkout. The manual developer installation instead stores those directories beside the source.
+
+## Removal
+
+Stop model requests and downloads first. If the installer created your Agents clone, disable it to restore the built-in panel. If the clone existed before setup, restore your backed-up version. Keep customizations you want before removing any clone.
+
+```bash
+cd ~/.config/omarchy/plugins/io.github.alexbic.reactor-ai-router
+python3 -B ops/marketplace.py remove
+omarchy plugin disable "$USER.agents"
+omarchy plugin enable omarchy.agents
+cd ~
+omarchy plugin remove io.github.alexbic.reactor-ai-router
+```
+
+The removal helper stops and disables the matching service and removes its unit and matching command and icon links. The disabled Agents clone, private data, keys, generated media, downloaded weights and model links remain on disk. Review them locally before deleting anything. Never remove a shared model directory or another plugin's files.
+
+## Руководство на русском
+
+Reactor 0.10.0 добавляет в **Omarchy Agents** управление моделями и единый локальный API для Pi и других клиентов. Выберите модель вручную или доверьте выбор AUTO. Проект распространяется по [лицензии MIT](LICENSE).
+
+Для новой установки из каталога выполните [установку](#installation). После `omarchy plugin add` нужен отдельный запуск установщика. По умолчанию Reactor использует текстовые модели Omarchy Local AI. Для GGUF, поиска открытых весов и локальных генераторов при первой установке выберите `install --native`. В этом режиме `autoDevices` при пустом `devices` подбирает правила при запуске пула, без перезаписи настроек на диске. В интерфейсе показываются также устройства, для которых у движка нет подходящего драйвера.
+
+При установке из каталога пути `private/`, `.venv/` и `runtime/` отсчитываются от `~/.local/share/omarchy-reactor-ai-router/`. При ручной установке они отсчитываются от корня проекта. Не совмещайте два варианта. Для удаления версии из каталога см. [Removal](#removal).
 
 - [Подготовка службы](#подготовка-службы) и [установка панели](#установка-и-обновление-интерфейса)
 - [Управление моделями](#управление-моделями), [поиск GGUF](#поиск-на-hugging-face) и [медиамодели](#локальные-медиамодели)
@@ -10,6 +89,8 @@ Reactor 0.9.0 добавляет в **Omarchy Agents** панель управл
 - [API для приложений](#подключение-локальных-приложений), [Responses API](#responses-api) и [переход с Docker](ops/ROLLBACK.md)
 
 ## Подготовка службы
+
+Этот раздел предназначен для отдельной ручной установки из исходников. Для установки из каталога он не нужен.
 
 Если служба уже настроена, см. [обновление нативной установки](ops/ROLLBACK.md). Для первой установки понадобятся Omarchy с Agents, Pi, Python 3.11 или новее с venv и pip, а для нативного пула — совместимые исполняемые файлы `llama-server` и `llama-swap`. Установщик панели не устанавливает движки и не создаёт конфигурацию службы.
 
@@ -122,7 +203,7 @@ python3 ops/agents_panel.py install
 
 **Включить** показывает путь при первом подключении внешнего файла. При подтверждении Reactor использует собственный файл или создаёт симлинк на внешний GGUF в рабочей папке. Одна и та же пара устройства и inode считается один раз. Отдельные копии с одинаковым содержимым могут отображаться отдельно. Счётчик ссылок отделён от размера весов. Проекторы, разбитые на части GGUF и некоторые архитектуры для изображений исключены из списка. Чтение заголовка не гарантирует совместимость с движком. Встроенный загрузчик Omarchy сохраняет свои файлы в собственном хранилище.
 
-Новый профиль получает контекст 8K и ручной выбор. Используется настроенный GPU, при отсутствии сопоставленного GPU — CPU. Дождитесь завершения активных запросов перед изменениями локальных моделей. Подключение нескольких новых GGUF выполняется с одним перезапуском локального llama-swap. Обычное выключение модели сохраняет файлы, ссылки и настройки в `private/library.json`. Модель перестаёт принимать новые запросы. Ранее загруженные веса освобождаются по правилам простоя.
+Новый профиль получает контекст 8K и ручной выбор. Reactor выбирает сопоставленный GPU, затем iGPU и при отсутствии обоих использует CPU. Дождитесь завершения активных запросов перед изменениями локальных моделей. Подключение нескольких новых GGUF выполняется с одним перезапуском локального llama-swap. Обычное выключение модели сохраняет файлы, ссылки и настройки в `private/library.json`. Модель перестаёт принимать новые запросы. Ранее загруженные веса освобождаются по правилам простоя.
 
 ```bash
 reactorctl source-folder ~/Models/test
@@ -280,7 +361,7 @@ curl --noproxy '*' http://127.0.0.1:19480/v1/responses \
 
 ### Подготовка движков
 
-В нативном режиме для изображений установите совместимый [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) с поддержкой `--prompt-file` и `--disable-image-metadata`. Из корня проекта создайте каталог `runtime/bin` и поместите в него ссылку `sd-cli` на доверенный исполняемый файл. Сохраните рядом с оригиналом нужные ему библиотеки. Для видео нужны FFmpeg с libx264 и изолированное окружение Diffusers. Пример для ROCm 7.2 с uv приведён ниже. Для другого ускорителя выберите [подходящую сборку PyTorch](https://pytorch.org/get-started/previous-versions/).
+В нативном режиме для изображений установите совместимый [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) с поддержкой `--prompt-file` и `--disable-image-metadata`. В каталоге данных или корне ручной установки создайте каталог `runtime/bin` и поместите в него ссылку `sd-cli` на доверенный исполняемый файл. Сохраните рядом с оригиналом нужные ему библиотеки. Для видео нужны FFmpeg с libx264 и изолированное окружение Diffusers. Пример для ROCm 7.2 с uv рассчитан на ручную установку. Для версии из каталога выполняйте его из каталога данных и укажите полный путь к requirements-video.txt из репозитория. Для другого ускорителя выберите [подходящую сборку PyTorch](https://pytorch.org/get-started/previous-versions/).
 
 ```bash
 uv python install --no-bin --install-dir "$PWD/runtime/python" 3.12

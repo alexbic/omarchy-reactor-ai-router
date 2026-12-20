@@ -204,11 +204,32 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+def stage_settings(stage):
+    """Generate the flat standalone panel used by pre-marketplace installations."""
+    manifest = json.loads((SETTINGS.parent/'manifest.json').read_text())
+    if manifest['id'] != PLUGIN_ID or manifest['entryPoints'] != {'panel':'plugin/Panel.qml'}:
+        raise ValueError('Unexpected Reactor manifest')
+    manifest['entryPoints']['panel'] = 'Panel.qml'
+    shutil.copytree(SETTINGS, stage)
+    (stage/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
+
+
 def install_settings():
+    if SETTINGS.parent == REACTOR:
+        # The marketplace owns this checkout. Never replace it with a flat copy.
+        return False
+    LOCAL.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=LOCAL.parent) as tmp:
+        stage = Path(tmp)/PLUGIN_ID
+        stage_settings(stage)
+        return replace_settings(stage)
+
+
+def replace_settings(stage):
     state = Path(os.getenv('XDG_STATE_HOME') or Path.home()/'.local/state') / 'omarchy-reactor-ai-router'
     state.mkdir(parents=True, exist_ok=True)
     checksum = state/'panel.sha256'
-    expected = fingerprint(SETTINGS)
+    expected = fingerprint(stage)
     if checksum.is_symlink() or REACTOR.is_symlink():
         raise ValueError('Unexpected symlink ' + str(REACTOR))
     if REACTOR.exists():
@@ -219,17 +240,13 @@ def install_settings():
             return False
         if current != LEGACY_WIDGET and (not checksum.is_file() or checksum.read_text().strip() != current):
             raise ValueError('Local changes in ' + str(REACTOR))
-    LOCAL.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=LOCAL.parent) as tmp:
-        stage = Path(tmp)/PLUGIN_ID
-        shutil.copytree(SETTINGS, stage)
-        if REACTOR.exists():
-            if current == LEGACY_WIDGET:
-                run('omarchy', 'plugin', 'disable', PLUGIN_ID)
-            previous = Path(tempfile.mkdtemp(prefix='reactor-backup-', dir=LOCAL.parent))/PLUGIN_ID
-            REACTOR.rename(previous)
-            print('Previous widget saved in', previous)
-        stage.rename(REACTOR)
+    if REACTOR.exists():
+        if current == LEGACY_WIDGET:
+            run('omarchy', 'plugin', 'disable', PLUGIN_ID)
+        previous = Path(tempfile.mkdtemp(prefix='reactor-backup-', dir=LOCAL.parent))/PLUGIN_ID
+        REACTOR.rename(previous)
+        print('Previous widget saved in', previous)
+    stage.rename(REACTOR)
     checksum.write_text(expected + '\n')
     return True
 
@@ -252,7 +269,8 @@ def install_icons():
     changed = False
     for suffix, variant in (('', 'dark'), ('-symbolic', 'symbolic')):
         icon = apps/f'org.omarchy.reactor{suffix}.svg'
-        source = REACTOR/'assets'/f'reactor-logo-{variant}.svg'
+        panel = SETTINGS if SETTINGS.parent == REACTOR else REACTOR
+        source = panel/'assets'/f'reactor-logo-{variant}.svg'
         if icon.is_symlink() and icon.readlink() == source:
             continue
         if icon.is_symlink() or icon.exists():
@@ -306,8 +324,13 @@ def main():
     if action == 'install':
         ensure_agents()
     files = changes()
-    run('omarchy', 'plugin', 'validate', str(SETTINGS))
     with tempfile.TemporaryDirectory() as work:
+        if SETTINGS.parent == REACTOR:
+            run('omarchy', 'plugin', 'validate', str(REACTOR))
+        else:
+            flat = Path(work)/PLUGIN_ID
+            stage_settings(flat)
+            run('omarchy', 'plugin', 'validate', str(flat))
         stage = Path(work)/CLONE_ID
         shutil.copytree(STOCK,stage)
         manifest = json.loads((stage/'manifest.json').read_text())

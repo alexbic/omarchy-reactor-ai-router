@@ -8,8 +8,8 @@ from pathlib import Path
 import socket
 import sys
 
-root=Path(__file__).resolve().parent
-sys.path.insert(0,str(root/'src'))
+sys.path.insert(0,str(Path(__file__).resolve().parent/'src'))
+from reactor.paths import ROOT as root
 from reactor.catalog import catalog, route_target
 
 runtime=Path(os.getenv('XDG_RUNTIME_DIR','/run/user/'+str(os.getuid())))/'omarchy-reactor-ai-router'
@@ -183,7 +183,7 @@ def save_jev_key(generation=None):
         key=raw.decode('ascii').strip()
     if not re.fullmatch(r'[a-zA-Z0-9_.=-]{16,512}',key):
         raise ValueError('invalid key')
-    from reactor.native import atomic
+    from reactor.paths import atomic
     state=control()
     if generation and state['generation']!=generation:
         raise ValueError('refresh')

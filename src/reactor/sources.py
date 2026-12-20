@@ -73,6 +73,9 @@ async def claude_offers():
 
 async def pi_offers(bridges=None):
     rows=[]
+    profiles={}
+    for key in (bridges or {}).values():
+        profiles[key]=pi_bridge.identity(await asyncio.to_thread(pi_bridge.credential,key))
     for m in await pi_bridge.listing(tuple(bridges.values()) if bridges else ()):
         if not isinstance(m,dict) or m.get('type') not in (None,'chat'):
             continue
@@ -82,11 +85,11 @@ async def pi_offers(bridges=None):
         if not isinstance(provider,str) or provider in ('codex','claude'):
             continue
         integration=bridges.get(provider) if bridges else None
-        if bridges and not integration:
+        if bridges and not profiles.get(integration):
             continue
         if not bridges and any(provider==p for p,_ in pi_bridge.BRIDGES.values()):
             continue  # Omarchy credentials take precedence over independent Pi accounts.
-        row=remote(provider,m.get('id'),m.get('contextWindow'),'pi',integration=integration)
+        row=remote(provider,m.get('id'),m.get('contextWindow'),'pi',integration=integration,profile=profiles.get(integration))
         if row:
             rows.append(row)
     return rows
@@ -280,6 +283,10 @@ class Sources:
                     raise Rejected('permission_required',403)
                 if row['adapter']=='codex' and row['home']!=await cloud.account_home():
                     raise Rejected('profile_changed',409)
+                if row.get('integration'):
+                    value=await asyncio.to_thread(pi_bridge.credential,row['integration'])
+                    if not row.get('profile') or pi_bridge.identity(value)!=row['profile']:
+                        raise Rejected('profile_changed',409)
                 if row['adapter']=='claude':
                     profile,models=await claude_bridge.listing()
                     if profile!=row['profile'] or row['upstream'] not in models:

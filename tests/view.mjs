@@ -23,9 +23,9 @@ for (const k of box.features()) {
   assert(en["feature"+k])
   assert(box.symbol(k))
 }
-const manifest = JSON.parse(raw("manifest.json"))
+const manifest = JSON.parse(raw("../manifest.json"))
 assert.deepEqual(manifest.kinds,["panel"])
-assert.deepEqual(manifest.entryPoints,{panel:"Panel.qml"})
+assert.deepEqual(manifest.entryPoints,{panel:"plugin/Panel.qml"})
 assert(!manifest.barWidget)
 assert.doesNotMatch(raw("Panel.qml")+raw("ReactorView.qml"),/host\.launch|toggleAgents|WidgetButton|omarchy\.agents/)
 const model={id:"x",ctx:8192,role:"gpu",tools:true,policy:{revision:s.generation,enabled:true,

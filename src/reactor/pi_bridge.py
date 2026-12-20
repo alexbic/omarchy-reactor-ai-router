@@ -1,6 +1,7 @@
 """Use Pi's signed-in text providers without enabling an agent or its tools."""
 import asyncio
 from contextlib import asynccontextmanager, closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -54,12 +55,22 @@ def credential(integration):
     return os.getenv(variable) or settings.get('apiKey') or settings.get('api_key')
 
 
-def isolated_env(directory, integrations):
+def identity(value):
+    # A different key must never silently inherit the previous grant.
+    if not isinstance(value,str) or not value or value.startswith(('!', '$')):
+        return None
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def isolated_env(directory, integrations, model=None):
     env={k:os.environ[k] for k in ('PATH','LANG','XDG_RUNTIME_DIR') if k in os.environ}
     env.update(HOME=str(directory),PI_CODING_AGENT_DIR=str(directory))
     for integration in integrations:
         value=credential(integration)
-        if not isinstance(value,str) or not value or value.startswith(('!', '$')):
+        profile=identity(value)
+        if model and (not profile or model.get('profile')!=profile):
+            raise CloudError('profile')
+        if not profile:
             continue
         provider,variable=BRIDGES[integration]
         if provider=='synthetic':
@@ -82,7 +93,7 @@ async def session(integrations=(), model=None):
         args=['pi','--offline','--mode','rpc','--no-session','--no-tools','--no-extensions',
               '--no-approve','--no-skills','--no-context-files','--no-mcp','--no-prompt-templates',
               '--system-prompt','Answer the chat in the supplied JSON array. No tools or file access.']
-        env=await asyncio.to_thread(isolated_env,Path(directory),integrations) if integrations else None
+        env=await asyncio.to_thread(isolated_env,Path(directory),integrations,model) if integrations else None
         if model:
             args+=['--provider',model['provider'],'--model',model['upstream']]
         proc=await asyncio.create_subprocess_exec(*args,env=env,cwd=directory,

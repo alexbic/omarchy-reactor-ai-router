@@ -354,6 +354,32 @@ class SourcesTests(IsolatedAsyncioTestCase):
             await self.action('source-remove',name)
             self.assertNotIn(name,self.r.rows())
 
+    async def test_agents_key_provider_requires_fresh_grant_after_change(self):
+        (self.usage/'openrouter.json').write_text('{"ready":true}')
+        entry=dict(provider='openrouter',id='example/sample',input=['text'],contextWindow=8192)
+        with mock.patch.object(pi_bridge,'listing',return_value=[entry]), \
+             mock.patch.object(pi_bridge,'credential',return_value='test-key-one') as key:
+            offers=(await self.action('source-list'))['offers']
+            name=next(r['id'] for r in offers if r['provider']=='openrouter')
+            self.assertNotIn(name,self.r.rows())
+            self.assertNotIn('test-key-one',json.dumps(offers))
+            key.return_value='test-key-two'
+            with self.assertRaisesRegex(routing.Rejected,'profile_changed'):
+                await self.action('source-allow',name)
+            await self.action('source-list')
+            await self.action('source-allow',name)
+            row=self.r.sources.cloud[name]
+            self.assertNotIn('test-key-two',self.r.sources.cloud_path.read_text())
+            self.assertNotIn(name,self.r.rows('local'))
+            key.return_value='test-key-three'
+            with self.assertRaises(cloud.CloudError):
+                pi_bridge.isolated_env(self.home,['openrouter'],row)
+            self.r.sources.pause(name)
+            with self.assertRaisesRegex(routing.Rejected,'profile_changed'):
+                await self.r.sources.resume(name,ROWS)
+            key.return_value=None
+            self.assertNotIn(name,await sources.discover(self.r.agents))
+
     async def test_provider_dispatch(self):
         await self.action('source-list')
         name=sources.identifier('other','Org/Foo:1')

@@ -9,20 +9,13 @@ import signal
 import secrets
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
+from .paths import ROOT, atomic
+
 PRIVATE = ROOT / 'private'
 RUN = Path(os.getenv('XDG_RUNTIME_DIR', ROOT / 'runtime')) / 'omarchy-reactor-ai-router'
 MODEL_ID = re.compile(r'[a-z0-9]+(?:[.-][a-z0-9]+)*')
 RESERVED = {'auto', 'auto-local', 'auto-jev', 'codex', 'default'}
 OM_STATE = Path.home()/'.local/state/omarchy/agent-local'
-
-
-def atomic(path, text):
-    tmp = path.with_name(path.name + '.' + secrets.token_hex(6))
-    with tmp.open('x') as fp:
-        os.chmod(tmp, 0o600)
-        fp.write(text)
-    tmp.replace(path)
 
 
 def valid_id(value):
@@ -66,7 +59,7 @@ async def run(*args, timeout=15):
 
 
 def device_map(output, devices, rules):
-    found = re.findall(r'^\s*(Vulkan\d+|ROCm\d+|CUDA\d+): (.*)$', output, re.M)
+    found = re.findall(r'^\s*(Vulkan\d+|ROCm\d+|CUDA\d+):[ \t]+(.+)$', output, re.M)
     result = {'cpu':'none'}
     for role, rule in rules.items():
         if role == 'cpu':
@@ -77,6 +70,53 @@ def device_map(output, devices, rules):
         if len(cards)==len(targets)==1:
             result[role] = targets[0]
     return result
+
+
+def automatic_rules(output, devices):
+    """Map only unambiguous DRM cards to accelerators reported by llama.cpp."""
+    from . import hardware
+    engines = re.findall(r'^\s*((CUDA|ROCm|Vulkan)\d+):\s+([^\n]+)', output, re.M)
+    candidates = []
+    for card in devices:
+        chip = card['chip']
+        if sum(g['chip']==chip for g in devices) != 1:
+            continue
+        vendor = chip.split(':')[0]
+        dev = hardware.DRM/card['node']/'device'
+        kind = hardware.gpu_kind(dev.resolve(),card,{})
+        name = hardware.gpu_name(chip,hardware.read(dev/'revision'),card['name'])
+        labels = [s for s in (card['pci'],name,card['name']) if s and len(s)>=4]
+        for key,backend,description in sorted(engines,key=lambda e:e[1]=='Vulkan'):
+            if backend in ('CUDA','ROCm') and vendor != {'CUDA':'0x10de','ROCm':'0x1002'}[backend]:
+                continue
+            if any(s.lower() in description.lower() for s in labels):
+                matches = [g for g in devices if g['name'].lower() in description.lower() or
+                           g['pci'].lower() in description.lower()]
+                if matches and matches != [card]:
+                    continue
+            else:
+                # Never infer a device by its enumeration index.
+                prefix = {'0x10de':r'nvidia|geforce|quadro','0x1002':r'amd|radeon','0x8086':r'intel'}.get(vendor)
+                if not prefix or not re.search(prefix,description,re.I):
+                    continue
+                if sum(g['chip'].split(':')[0]==vendor for g in devices)!=1:
+                    continue
+                if sum(b==backend and bool(re.search(prefix,d,re.I)) for _,b,d in engines)!=1:
+                    continue
+            if sum(e[1]==backend and description.lower() in e[2].lower() for e in engines)!=1:
+                continue
+            rule = dict(chip=chip,backend=backend,match=[description],unified=kind=='iGPU',external=kind=='eGPU')
+            candidates.append((kind=='iGPU', -card['total'], card['pci'],key,rule))
+            break
+    rules = {}
+    for unified,_,_,key,rule in sorted(candidates):
+        if sum(c[3]==key for c in candidates)!=1:
+            continue
+        role = 'igpu' if unified else 'gpu'
+        if role in rules:
+            role += str(len(rules)+1)
+        rules[role] = rule
+    return rules
 
 
 def omarchy_weight_bytes(name):
@@ -156,7 +196,7 @@ def build(config, mapping, secret, linked=None):
     linked = linked or {}
     profiles = list(config['models'])
     for key in linked:
-        profiles.append(dict(id=key, role='gpu' if 'gpu' in mapping else 'cpu',
+        profiles.append(dict(id=key, role=next((r for r in ('gpu','igpu') if r in mapping),'cpu'),
                              ctx=8192, manual=True, tools=False, rank=50))
     for row in profiles:
         name, role = row['id'], row['role']
@@ -220,14 +260,27 @@ class Pool:
         self.process = None
         self.secret = secrets.token_hex(32)
         self.initial = topology()
+        self.auto_devices = config.get('autoDevices') is True and not config.get('devices')
         self.url = 'http://127.0.0.1:'+str(config.get('swapPort',19481))
+
+    def installed(self):
+        rows = omarchy_rows()
+        if self.config.get('autoInstalled'):
+            for name, row in rows.items():
+                row['description'] = 'Local text, writing and questions. ' + name
+                if row['tools']:
+                    row.update(description='Local agent tasks and tool calls. ' + name,rank=60)
+        return rows
 
     async def start(self, session, linked=None):
         if self.omarchy:
-            self.rows = omarchy_rows()
+            self.rows = self.installed()
             return
         code, out = await run(safe_path(self.config['server']), '--list-devices')
-        mapping = device_map(out if code==0 else '', gpus(), self.config['devices'])
+        devices = gpus()
+        if self.auto_devices:
+            self.config['devices'] = automatic_rules(out if code==0 else '', devices)
+        mapping = device_map(out if code==0 else '', devices, self.config['devices'])
         self.rows,self.skipped,doc = build(self.config,mapping,self.secret,linked)
         if not self.rows:
             return
@@ -270,7 +323,7 @@ class Pool:
 
     def available(self):
         if self.omarchy:
-            self.rows = omarchy_rows()
+            self.rows = self.installed()
             return self.rows
         if not self.process or self.process.returncode is not None:
             return {}

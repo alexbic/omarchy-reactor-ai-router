@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "io.github.alexbic.reactor-ai-router",
   "name": "Reactor AI Router",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "author": "alexbic",
   "description": "Routing and model settings for Reactor in Omarchy Agents",
   "kinds": [
     "panel"
   ],
   "entryPoints": {
-    "panel": "Panel.qml"
+    "panel": "plugin/Panel.qml"
   }
 }

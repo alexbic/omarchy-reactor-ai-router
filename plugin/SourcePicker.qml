@@ -222,6 +222,7 @@ ColumnLayout {
     }
     FilterAction {
       Layout.fillWidth: true
+      visible: !!picker.host.snapshot && picker.host.snapshot.loader === "native"
       text: picker.tr.t("openWeights") + "  ·  " + (picker.weights ? picker.filtered.length : picker.weightCount)
       selected: picker.weights
       onClicked: picker.tab(false,true)

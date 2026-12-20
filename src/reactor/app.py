@@ -178,7 +178,7 @@ class Reactor:
 
     def snapshot(self):
         rows=self.rows()
-        return dict(schema=1,port=self.port,started=self.started,version='0.9.0',agentsPublished=not self.agents.failed,tokens=list(self.tokens.items),
+        return dict(schema=1,port=self.port,started=self.started,version='0.10.0',agentsPublished=not self.agents.failed,tokens=list(self.tokens.items),
                     jev=self.jev.status(),jevEnabled=self.jev_enabled,generation=self.generation,mode=self.selected,
                     download=self.downloads.status,cloud=self.cloud,loader='omarchy' if self.pool.omarchy else 'native',
                     models=self.profiles(rows),
