@@ -84,6 +84,23 @@ for (const key of ["","bad","@".repeat(20),"x".repeat(513)]) assert(!box.validJe
 assert(editor.includes("visible: editor.participate"))
 assert(editor.includes("description: saved.description"))
 const view=raw("ReactorView.qml")
+// Exercise the header click handler after Omarchy Button has taken focus.
+const featureCell=view.slice(view.indexOf("component FeatureCell:"),view.indexOf("component ModelColumns:"))
+const clickFilter=featureCell.match(/onClicked:\s*\{([^}]+)\}/)[1]
+for (const feature of box.features()) {
+  const button={view:{filters:[]},slot:{feature},State:box,hot:true,focus:true}
+  vm.runInNewContext(clickFilter,button)
+  assert.deepEqual(Array.from(button.view.filters),[feature])
+  assert.equal(button.focus,false)
+  button.focus=true
+  vm.runInNewContext(clickFilter,button)
+  assert.equal(button.focus,false)
+  assert.equal(button.view.filters.length,0)
+  button.hot=false
+  button.focus=true
+  vm.runInNewContext(clickFilter,button)
+  assert.equal(button.focus,true)
+}
 assert(!view.includes('.t("participants")'))
 assert(view.includes('tooltipText: view.t.t("jevSettings")'))
 assert(view.includes('enabled: autoPage.hasKey'))

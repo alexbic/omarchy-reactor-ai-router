@@ -114,7 +114,12 @@ FocusScope {
         Accessible.name: tooltipText + " " + slot.count
         Accessible.role: Accessible.CheckBox
         Accessible.checked: selected
-        onClicked: view.filters = State.toggleFilter(view.filters,slot.feature)
+        // Omarchy focuses the button before a mouse click. Its focus fill
+        // masks both the selected and idle styles after the pointer leaves.
+        onClicked: {
+          if (hot) focus = false
+          view.filters = State.toggleFilter(view.filters,slot.feature)
+        }
         Accessible.onPressAction: clicked()
       }
     }
@@ -125,13 +130,14 @@ FocusScope {
       Label {
         anchors.horizontalCenter: parent.horizontalCenter
         text: State.cell(slot.entry,slot.feature)
-        color: view.accent
+        color: !slot.header || slot.chosen ? view.accent : view.ink
         font.pixelSize: slot.feature === "warm" ? Style.font.caption : Style.font.body
       }
       Label {
         anchors.horizontalCenter: parent.horizontalCenter
         visible: slot.header
         text: String(slot.count)
+        color: slot.chosen ? view.accent : view.ink
         font.pixelSize: Style.font.caption
         font.bold: slot.chosen
       }
