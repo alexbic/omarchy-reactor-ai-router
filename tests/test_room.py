@@ -79,6 +79,28 @@ class RoomTests(IsolatedAsyncioTestCase):
         self.room.measure()
         self.assertFalse(self.room.possible(self.big,{}))
 
+    async def test_media_waits_for_idle_native_model(self):
+        render=dict(id='art',role='media',media='image',fileBytes=12*1024**3)
+        models=dict(big=self.big,art=render)
+        self.data['models']=[dict(name='big',used=22000,estimated=False)]
+        self.active['req']=('big',None)
+        check=room.Room(self.pool,models,self.active)
+        warm={'big':('gpu',1)}
+        session=mock.Mock()
+        with self.assertRaisesRegex(routing.Rejected,'memory_pressure'):
+            await check.ensure(render,warm,session)
+        session.post.assert_not_called()
+        self.active.clear()
+        def release(*args,**kwargs):
+            self.data.update(models=[],used=2000)
+            context=mock.MagicMock()
+            context.__aenter__.return_value=mock.Mock(status=200)
+            return context
+        session.post.side_effect=release
+        await check.ensure(render,warm,session)
+        session.post.assert_called_once()
+        self.assertFalse(warm)
+
     async def test_reverse_swap(self):
         self.ink['active']=False
         self.data['models']=[dict(name='big',used=22000,estimated=False)]

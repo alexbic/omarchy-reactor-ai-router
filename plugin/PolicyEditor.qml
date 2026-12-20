@@ -178,15 +178,15 @@ ColumnLayout {
       Layout.preferredHeight: childrenRect.height
       spacing: Style.space(5)
       Repeater {
-        model: ["short","chatTask","code","analysis","tools"]
+        model: editor.item && editor.item.role === "media" ? editor.item.capabilities : ["short","chatTask","code","analysis","tools"]
         delegate: ReactorButton {
           required property string modelData
           readonly property string keyName: modelData === "chatTask" ? "chat" : modelData
           readonly property bool chosen: editor.tasks.indexOf(keyName) >= 0
           visible: keyName !== "tools" || (!!editor.item && editor.item.tools)
-          text: (chosen ? "✓ " : "") + editor.tr.t(modelData)
+          text: (chosen ? "✓ " : "") + editor.tr.t(["image","video"].includes(modelData) ? "feature"+modelData : modelData)
           selected: chosen
-          onClicked: editor.toggleTask(keyName)
+          onClicked: if (editor.item.role !== "media") editor.toggleTask(keyName)
         }
       }
     }

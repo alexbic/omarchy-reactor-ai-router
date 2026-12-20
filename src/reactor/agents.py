@@ -29,7 +29,7 @@ def record(snapshot):
     models = snapshot['models']
     data.update(ready=True, tierLabel=title,
                 accountName='{}  ·  󰈙 {}  ·  ◆ {}  ·  ✓ {}'.format(
-                    mode, len(models), sum(bool(m['tools']) for m in models), snapshot['total']))
+                    mode, sum(m.get('role')!='media' for m in models), sum(bool(m['tools']) for m in models), snapshot['total']))
     return data
 
 

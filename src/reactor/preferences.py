@@ -4,7 +4,8 @@ import json
 from .native import atomic,valid_id
 from .routing import Rejected
 
-TASKS=('short','chat','code','analysis','tools')
+TEXT_TASKS=('short','chat','code','analysis','tools')
+TASKS=TEXT_TASKS+('image','video')
 
 
 def checked(value):
@@ -47,8 +48,8 @@ class Preferences:
         name=row['id']
         description=row.get('description','').strip()
         default=dict(description=description,enabled=bool(description) and not row.get('manual',False),
-                     priority=row.get('rank',50),keywords='',
-                     tasks=[t for t in TASKS if t!='tools' or row.get('tools')])
+                     priority=row.get('rank',50),keywords=row.get('keywords',''),
+                     tasks=[row['media']] if row.get('media') else [t for t in TEXT_TASKS if t!='tools' or row.get('tools')])
         pref=self.saved.get(name,default)
         revision=hashlib.sha256(json.dumps(pref,sort_keys=True).encode()).hexdigest()[:16]
         return dict(pref,revision=revision)
@@ -65,6 +66,11 @@ class Preferences:
             new.pop(name,None)
         else:
             value=checked(change.get('policy'))
+            if row.get('media'):
+                if value['tasks'] != [row['media']]:
+                    raise Rejected('invalid_tasks')
+            elif any(t not in TEXT_TASKS for t in value['tasks']):
+                raise Rejected('invalid_tasks')
             if 'tools' in value['tasks'] and not row.get('tools'):
                 raise Rejected('tools_unavailable')
             new[name]=value

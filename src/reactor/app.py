@@ -11,7 +11,7 @@ import time
 import aiohttp
 from aiohttp import web
 
-from . import claude_bridge, cloud, hardware, jev, pi_bridge, privacy
+from . import claude_bridge, cloud, hardware, jev, pi_bridge, privacy, responses, media
 from .sources import Sources
 from .storage import Library, source_label
 from .management import local_batch, parse_batch
@@ -38,11 +38,9 @@ async def errors(req, handler):
         code,status='timeout',504
     except (RuntimeError, OSError, aiohttp.ClientError):
         code,status='upstream_unavailable',503
+    if req.path==responses.PATH and (stream:=req.get(responses.OPEN_STREAM)):
+        return await stream.fail(code)
     return web.json_response({'error':{'message':code,'code':code}},status=status)
-
-
-def jsonline(data):
-    return ('data: '+json.dumps(data,ensure_ascii=False,separators=(',',':'))+'\n\n').encode()
 
 
 def media_notice(headers):
@@ -67,6 +65,7 @@ class Reactor:
         self.library=Library(PRIVATE/'library.json',cfg)
         self.downloads=Downloads(PRIVATE/'downloads.json')
         self.local_offers={}
+        self.media=media.Media()
         self.reloading=False
         self.preferences=Preferences(PRIVATE/"auto.json")
         self.port=cfg.get("port",19480)
@@ -77,7 +76,7 @@ class Reactor:
         if any(len(k)<32 for k in self.keys.values()) or len(set(self.keys.values()))!=2:
             raise ValueError('bad keys')
         self.network=Network(PRIVATE/'network.json',self.keys['api'],cfg.get('networkPort',19482))
-        self.network.configure(self.models,self.chat,errors)
+        self.network.configure(self.models,self.chat,errors,self.artifact)
         self.cloud='off'
         self.profile=None
         self.selected='auto'
@@ -127,7 +126,11 @@ class Reactor:
     def managed_rows(self,owner=False):
         # Disabled profiles can still be resident until the worker idles out.
         base=self.previous_rows if self.reloading else self.pool.available()
-        return self.sources.rows(base,owner)
+        rows=self.sources.rows(base,owner)
+        for name,row in self.media.rows.items():
+            if len(rows)<64:
+                rows.setdefault(name,row)
+        return rows
 
     def rows(self,scope='api'):
         rows=self.managed_rows(scope=='api')
@@ -138,6 +141,8 @@ class Reactor:
     def auto_route(self,body,rows,room,decision=None,*,local_only=False):
         # Preview and dispatch must agree on memory reclaimable from idle workers.
         def available(k,r):
+            if r.get('media'):
+                return self.cooldown.get(k,0)<=time.monotonic()
             if self.cooldown.get(k,0)>time.monotonic() or not room.possible(r,self.warm):
                 return False
             return (r.get('fits') is not False or r.get('active') or
@@ -145,7 +150,7 @@ class Reactor:
         return route_auto(body,rows,self.warm,decision,available,local_only=local_only)
 
     def profiles(self,rows):
-        return [dict(id=k,capabilities=['text']+(['tools'] if r.get('tools') else []),
+        return [dict(id=k,capabilities=[r['media']] if r.get('media') else ['text']+(['tools'] if r.get('tools') else []),
                      fileBytes=r.get('fileBytes'),displayName=(r.get('link') or {}).get('label') or k,
                      source=source_label(r.get('file') or (r.get('link') or {}).get('file')),
                      projector=bool(r.get('projector')),policy=self.preferences.get(r),
@@ -156,15 +161,20 @@ class Reactor:
     def catalog(self,scope):
         profiles=self.profiles(self.rows(scope))
         return [dict(recipe=m['id'],name=f"{m['id']} ({route_label(m)})",
-                     ctx=m['ctx'],kind='text',input=['text'],unit='active',max_tokens=min(4096,m['ctx']//2))
+                     ctx=m['ctx'],kind=m['capabilities'][0] if m.get('role')=='media' else 'text',input=['text'],unit='active',max_tokens=min(4096,m['ctx']//2))
                 for m in catalog(profiles,scope=='api' and self.cloud=='connected')]
+
+    async def artifact(self,req):
+        path=self.media.lookup(req.match_info['filename'],self.authorize(req))
+        return web.FileResponse(path,headers={'Cache-Control':'private, no-store',
+            'X-Content-Type-Options':'nosniff','Content-Disposition':'attachment'})
 
     async def models(self,req):
         data=self.catalog(self.authorize(req))
         if req.path=='/local-ai/models.json':
             return web.json_response(dict(schema=1,models=data))
         return web.json_response(dict(object='list',data=[
-            dict(id=r['recipe'],name=r['name'],object='model',owned_by='reactor',context_length=r['ctx']) for r in data]))
+            dict(id=r['recipe'],name=r['name'],object='model',owned_by='reactor',context_length=r['ctx'],output=[r['kind']]) for r in data]))
 
     def snapshot(self):
         rows=self.rows()
@@ -270,6 +280,12 @@ class Reactor:
             if not self.pool.omarchy and 'weights' in self.pool.config:
                 inventory,self.library.candidates=await asyncio.to_thread(self.library.scan)
                 offers.extend(inventory.pop('offers'))
+                await asyncio.to_thread(self.media.scan,self.library.workdir,self.pool.config['weights'])
+            for key,row in self.media.rows.items():
+                if key not in base:
+                    offers.append(dict(id=key,model=key,provider='Reactor',fixed=True,external=False,
+                        path=str(next(p for p in row['parts'] if p.suffix!='.json')),size=row['fileBytes'],
+                        ctx=row['ctx'],install=False,added=True))
             for offer in offers:
                 if not offer['external'] and not offer['install']:
                     key=offer['id']
@@ -278,7 +294,9 @@ class Reactor:
                     offer['added']=offer['added'] and key not in self.library.disabled
                     offer['downloaded']=bool(offer.get('path') and not offer.get('fixed')
                                              and not offer.get('missing') and self.downloads.owns(offer['path']))
-                offer['auto']=self.preferences.saved.get(offer['id'],{}).get('enabled',False)
+                profile=self.media.rows.get(offer['id'])
+                offer['auto']=(self.preferences.get(profile)['enabled'] if profile else
+                               self.preferences.saved.get(offer['id'],{}).get('enabled',False))
             self.local_offers={r['id']:r for r in offers if not r['external'] and not r['install']}
             if inventory:
                 offers.extend(list(self.downloads.offers(self.library.workdir,offers)))
@@ -313,7 +331,7 @@ class Reactor:
             else:
                 if self.active:
                     raise Rejected('busy',409)
-                self.previous_rows=self.pool.available()
+                self.previous_rows={**self.media.rows,**self.pool.available()}
                 self.reloading=True
                 async def apply_local():
                     try:
@@ -332,7 +350,7 @@ class Reactor:
         elif op in ('source-link','source-unlink') and not self.pool.omarchy:
             if self.active:
                 raise Rejected('busy',409)
-            self.previous_rows=self.pool.available()
+            self.previous_rows={**self.media.rows,**self.pool.available()}
             self.reloading=True
             # The owner closing the widget must not abort a pool restart.
             self.reload_task=asyncio.create_task(self.relink(op,name))
@@ -341,7 +359,8 @@ class Reactor:
         elif op in ('source-enable','source-disable'):
             enabled=op=='source-enable'
             base=self.pool.available()
-            configured=self.pool.omarchy or any(row['id']==name for row in self.pool.config.get('models',[]))
+            base={**self.media.rows,**base}
+            configured=self.pool.omarchy or name in self.media.rows or any(row['id']==name for row in self.pool.config.get('models',[]))
             if not configured or (name not in base and (enabled or self.pool.omarchy)):
                 raise Rejected('model_unavailable',409)
             if any(v[0]==name for v in self.active.values()):
@@ -444,8 +463,8 @@ class Reactor:
                     if notice:
                         mark_brief(result,notice,seen)
                     self.remember(result,scope,name,headers)
-                    return web.json_response(result,headers=headers)
-                stream=web.StreamResponse(headers={**headers,'Content-Type':'text/event-stream','Cache-Control':'no-cache'})
+                    return responses.reply(req,result,headers)
+                stream=responses.Stream(req,headers)
                 done=False
                 async for line in remote.content:
                     if not line.startswith(b'data:'):
@@ -464,16 +483,12 @@ class Reactor:
                         self.remember(event,scope,name,headers)
                         if notice:
                             mark_brief(event,notice,seen)
-                            payload=json.dumps(event,ensure_ascii=False).encode()
-                    if not stream.prepared:
-                        await stream.prepare(req)
-                    await stream.write(b'data: '+payload+b'\n\n')
+                        await stream.write(event)
                     if done:
                         break
                 if not done:
                     raise Rejected('stream_incomplete',502)
-                await stream.write_eof()
-                return stream
+                return await stream.close()
         finally:
             if hold:
                 hold.stdin.close()
@@ -490,8 +505,8 @@ class Reactor:
         notice=media_notice(headers)
         stream=None
         def chunk(delta,finish=None):
-            return jsonline(dict(base,object='chat.completion.chunk',choices=[
-                dict(index=0,delta=delta,finish_reason=finish)]))
+            return dict(base,object='chat.completion.chunk',choices=[
+                dict(index=0,delta=delta,finish_reason=finish)])
         try:
             if row and row['adapter']=='claude':
                 response=claude_bridge.answer(row,body['messages'])
@@ -507,8 +522,7 @@ class Reactor:
                         notice=''
                     if body.get('stream'):
                         if stream is None:
-                            stream=web.StreamResponse(headers={**headers,'Content-Type':'text/event-stream'})
-                            await stream.prepare(req)
+                            stream=responses.Stream(req,headers)
                             await stream.write(chunk({'role':'assistant'}))
                         await stream.write(chunk({'content':text}))
                     else:
@@ -520,17 +534,19 @@ class Reactor:
                     self.selected='auto'
             raise Rejected('cloud_'+str(exc),503)
         if stream is not None:
-            await stream.write(chunk({},'stop')+b'data: [DONE]\n\n')
-            await stream.write_eof()
-            return stream
-        return web.json_response(dict(base,object='chat.completion',choices=[dict(index=0,
-            message=dict(role='assistant',content=''.join(result)),finish_reason='stop')]),headers=headers)
+            await stream.write(chunk({},'stop'))
+            return await stream.close()
+        return responses.reply(req,dict(base,object='chat.completion',choices=[dict(index=0,
+            message=dict(role='assistant',content=''.join(result)),finish_reason='stop')]),headers)
 
     async def chat(self,req):
         scope=self.authorize(req)
         if not req.content_type=='application/json':
             raise Rejected('json_required',415)
-        body=validate(await req.json())
+        raw=await req.json()
+        body=validate(responses.to_chat(raw) if req.path==responses.PATH else raw)
+        if req.path==responses.PATH and isinstance(req,web.Request):
+            req[responses.OPTIONS]=raw
         if self.reloading:
             raise Rejected('busy',503)
         recipe=req.match_info.get('recipe')
@@ -581,6 +597,8 @@ class Reactor:
         else:
             name,reason=choose(body,rows,selected,scope=='api' and self.cloud=='connected',pin,self.warm)
         role='cloud' if name=='codex' else rows[name]['role']
+        if role=='media':
+            intent=task=rows[name]['media']
         if local_only and role=='cloud':
             raise Rejected('local_only_required',403)
         body['model']=name
@@ -606,8 +624,17 @@ class Reactor:
         state='failed'
         try:
             lock=role if role=='cloud' else room.slot(rows[name]) or role
-            async with asyncio.timeout(600),self.locks[lock]:
-                if role=='cloud':
+            if role=='media':
+                lock=room.slots.get('gpu','gpu')
+            async with asyncio.timeout(1800 if role=='media' else 600),self.locks[lock]:
+                if role=='media':
+                    row=self.rows(scope).get(name)
+                    if not row or not row.get('media'):
+                        raise Rejected('model_unavailable',503)
+                    room=Room(self.pool,self.managed_rows(),self.active)
+                    await room.ensure(row,self.warm,self.session)
+                    result=await self.media.render(req,body,row,scope,headers)
+                elif role=='cloud':
                     if scope!='api' or epoch!=self.cloud_epoch:
                         raise Rejected('cloud_disabled',403)
                     if name=='codex':
@@ -661,6 +688,8 @@ class Reactor:
                 self.tokens.load()
                 self.sources.load()
                 self.library.load()
+                if not self.pool.omarchy and 'weights' in self.pool.config:
+                    await asyncio.to_thread(self.media.scan,self.library.workdir,self.pool.config['weights'])
                 await self.pool.start(self.session,self.library.saved)
                 selected=PRIVATE/'selection'
                 if selected.exists():
@@ -670,7 +699,8 @@ class Reactor:
                 api=web.Application(middlewares=[errors],client_max_size=2**21)
                 ctl=web.Application(middlewares=[errors],client_max_size=16384)
                 api.add_routes([web.get('/v1/models',self.models),web.get('/local-ai/models.json',self.models),
-                    web.post('/v1/chat/completions',self.chat),
+                    web.post('/v1/chat/completions',self.chat),web.post(responses.PATH,self.chat),
+                    web.get('/v1/media/{filename}',self.artifact),
                     web.post('/local-ai/{recipe}/v1/chat/completions',self.chat)])
                 ctl.add_routes([web.get('/status',self.control),web.post('/action',self.control)])
                 for app in (api,ctl):

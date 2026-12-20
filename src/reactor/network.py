@@ -71,8 +71,9 @@ class Network:
             return 'client-net-'+hashlib.sha256(header).hexdigest()[:16]
         raise Rejected('unauthorized',401)
 
-    def configure(self,models,chat,errors):
-        self.routes=[web.get('/v1/models',models),web.post('/v1/chat/completions',chat)]
+    def configure(self,models,chat,errors,artifact):
+        self.routes=[web.get('/v1/models',models),web.post('/v1/chat/completions',chat),
+                     web.post('/v1/responses',chat),web.get('/v1/media/{filename}',artifact)]
         self.errors=errors
 
     async def start(self,bind):

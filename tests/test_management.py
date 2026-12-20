@@ -70,6 +70,30 @@ class ManagementTests(IsolatedAsyncioTestCase):
     async def batch(self,op,ids,erase=()):
         return await self.control('source-batch',json.dumps(dict(op=op,ids=list(ids),erase=list(erase))))
 
+    async def test_installed_renderer_toggle_and_auto(self):
+        engine=self.home/'runtime/bin/sd-cli'
+        engine.parent.mkdir(parents=True)
+        engine.touch()
+        engine.chmod(0o700)
+        weight=self.base/'sd_xl_base_1.0.safetensors'
+        weight.write_bytes(b'fake')
+        key='sdxl-base-1.0'
+        with mock.patch.object(app.media,'ROOT',self.home):
+            row=(await self.scan())[key]
+            self.assertTrue(row['added'])
+            self.assertTrue(row['fixed'])
+            self.assertTrue(row['auto'])
+            card=self.r.profiles(self.r.rows())[0]
+            self.assertEqual(card['capabilities'],['image'])
+            self.assertTrue(card['policy']['enabled'])
+            await self.batch('disable',[key])
+            self.assertNotIn(key,self.r.rows())
+            self.assertFalse((await self.scan())[key]['added'])
+            await self.batch('enable',[key])
+            self.assertEqual(card,self.r.profiles(self.r.rows())[0])
+            self.assertTrue(weight.exists())
+            self.pool.start.assert_not_awaited()
+
     async def test_link_disable_restore_no_duplicate_or_detach(self):
         for name in ('one','two'):
             (self.base/(name+'.gguf')).write_bytes(gguf())

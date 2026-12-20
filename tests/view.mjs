@@ -37,6 +37,10 @@ assert.equal(box.cell({...model,warm:true},"warm"),"●")
 assert.equal(box.cell(model,"warm"),"")
 assert(!decode({models:[{...model,capabilities:["unknown","tools"]}]}))
 assert(!decode({models:[{...model,capabilities:["text"]}]}))
+const renderer={...model,id:"sdxl-turbo",role:"media",tools:false,capabilities:["image"],
+  policy:{...model.policy,tasks:["image"]}}
+assert(decode({models:[renderer]}))
+assert(box.has(box.withAuto([renderer])[0],"image"))
 const media={...model,capabilities:["image","video","audio"],tools:false}
 assert.deepEqual(cells(media),["","","","󰋩","",""])
 assert.deepEqual(cells({...media,capabilities:["audio","image","video"]}),cells(media))

@@ -105,6 +105,10 @@ def choose(body,rows,selected,cloud,pin=None,warm=()):
     if target not in ('auto','auto-local'):
         if target not in rows:
             raise Rejected('model_unavailable',404)
+        if rows[target].get('media'):
+            if body['messages'][-1]['role']!='user' or pending_tools(body) or body.get('response_format'):
+                raise Rejected('media_prompt_required',422)
+            return target,'explicit'
         if tools and not rows[target].get('tools'):
             raise Rejected('tools_unavailable',422)
         if estimate>rows[target]['ctx']:
@@ -168,9 +172,11 @@ def local_intent(text):
                  r'create|draw|generate|design|make|render|animate)',t):
         if re.search(r'видео|ролик|анимаци|анимируй|оживи|мультфильм|\b(?:video|clip|animation|animate|movie)\b',t):
             return 'video'
+        if re.search(r'растров|фотореалист|\b(?:png|jpg|jpeg|raster)\b',t) and not re.search(r'\bsvg\b',t):
+            return 'image'
         if re.search(r'логотип|лого\b|иконк|logo|icon|svg|векторн',t):
             return 'svg'
-        if re.search(r'изображени|фото|картинк|иллюстраци|рисунок|портрет|постер|пейзаж|image|photo|picture|illustration|нарису|\bdraw\b',t):
+        if re.search(r'изображени|фото|картинк|иллюстраци|рисунок|портрет|постер|пейзаж|эскиз|набросок|плакат|баннер|image|photo|picture|illustration|\b(?:sketch|poster|portrait|landscape|banner)\b|нарису|\bdraw\b',t):
             return 'image'
     if re.search(r'переведи|перевод|перепиши|отредактируй|вычитай|сократи|исправь (?:ошибки в тексте|грамматик|опечатк)|'
                  r'резюме|письм[оа]|саммари|конспект|реферат|перескажи|рассылк|извлеки|составь таблиц|промпт|раскадров|translate|summari[sz]e|rewrite|proofread',t):
@@ -261,6 +267,22 @@ def route_auto(body,rows,warm,decision=None,available=None,*,local_only=False):
     if media and isinstance(body.get('tool_choice'),dict):
         forced=body['tool_choice'].get('function')
         generator=generator and isinstance(forced,dict) and str(forced.get('name','')).lower() in MEDIA_TOOLS[intent]
+    if media and not required and not body.get('response_format') and body['messages'][-1]['role']=='user':
+        from .media import PNG
+        direct=[]
+        for name in cards_for(rows):
+            row=rows[name]
+            if row.get('media')!=intent or intent not in row.get('tasks',[intent]):
+                continue
+            if row.get('needs_image') and not PNG.search(text):
+                continue
+            if available and not available(name,row):
+                continue
+            match=any(w.strip() and w.strip().casefold() in text.casefold() for w in row.get('keywords','').split(','))
+            direct.append((bool(row.get('needs_image')),name==preferred,match,row.get('rank',50),name))
+        if direct:
+            _,chosen,match,_,name=max(direct)
+            return name,'jev' if chosen else 'keyword' if match else 'rank',intent,intent
     if media and required and not generator:
         raise Rejected(intent+'_generation_unavailable',422)
 
@@ -294,7 +316,7 @@ def route_auto(body,rows,warm,decision=None,available=None,*,local_only=False):
         candidates=[]
         for name in cards_for(rows):
             row=rows[name]
-            if estimate>row['ctx'] or kind not in row.get('tasks',[kind]):
+            if row.get('media') or estimate>row['ctx'] or kind not in row.get('tasks',[kind]):
                 continue
             if kind=='tools' and not row.get('tools'):
                 continue

@@ -184,7 +184,7 @@ FocusScope {
     }
     Cell {
       cellWidth: Style.space(66)
-      text: columns.row ? Commons.I18n.formatNumber(columns.row.ctx/1024,0) + "K" : view.t.t("ctxColumn")
+      text: columns.row ? (columns.row.role === "media" ? "—" : Commons.I18n.formatNumber(columns.row.ctx/1024,0) + "K") : view.t.t("ctxColumn")
       opacity: 0.8
       font.pixelSize: Style.font.caption
     }

@@ -31,7 +31,7 @@ async def local_batch(router,op,names,erase):
     released=[]
     files=[]
     offers=router.local_offers
-    fixed={r['id'] for r in router.pool.config.get('models',[])}
+    fixed={r['id'] for r in router.pool.config.get('models',[])} | set(router.media.rows)
     omarchy=omarchy_rows()
     for name in names:
         row=offers.get(name)

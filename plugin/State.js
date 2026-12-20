@@ -24,7 +24,7 @@ function decode(text) {
           typeof p.keywords !== "string" || p.keywords.length > 320 ||
           !Number.isInteger(p.priority) || p.priority < 0 || p.priority > 100 ||
           !Array.isArray(p.tasks) || p.tasks.length > 5 ||
-          !p.tasks.every(k => ["short","chat","code","analysis","tools"].includes(k))) return null
+          !p.tasks.every(k => ["short","chat","code","analysis","tools","image","video"].includes(k))) return null
     }
     if (!Array.isArray(s.gpus) || s.gpus.length > 32 || !s.gpus.every(g => /^[a-zA-Z0-9:. -]{1,36}$/.test(g.name) && Number.isInteger(g.total) && Number.isInteger(g.used) && g.total >= 0 && g.used >= 0)) return null
     const size = n => Number.isSafeInteger(n) && n >= 0
@@ -245,7 +245,8 @@ function withAuto(rows, recent = []) {
   const active = rows.filter(m => m.policy.enabled && m.policy.description.trim())
   const local = active.filter(m => m.role !== "cloud")
   const tools = local.some(m => m.tools && m.policy.tasks.includes("tools"))
-  const ctx = local.length ? local.reduce((n,m) => Math.max(n,m.ctx),0) : 8192
+  const textModels = local.filter(m => m.role !== "media")
+  const ctx = textModels.length ? textModels.reduce((n,m) => Math.max(n,m.ctx),0) : 8192
   // Imported profiles arrive in insertion order, after the native profiles.
   // Surface them newest first, keeping the actual selection and API IDs intact.
   const shown = recent.filter(id => rows.some(r => r.id === id))
@@ -253,7 +254,8 @@ function withAuto(rows, recent = []) {
   const imported = r => r.provider === "local" && r.id.startsWith("gguf-")
   const ordered = shown.map(id => rows.find(r => r.id === id))
     .concat(rest.filter(imported).reverse(),rest.filter(r => !imported(r)))
-  return [{id:"auto",role:"router",ctx:ctx,tools:tools,capabilities:tools ? ["text","tools"] : ["text"],
+  return [{id:"auto",role:"router",ctx:ctx,tools:tools,capabilities:(tools ? ["text","tools"] : ["text"]).concat(
+             ["image","video"].filter(k=>local.some(m=>m.role==="media" && has(m,k)))),
            count:active.length,total:rows.length}].concat(ordered)
 }
 function autoParticipants(rows, query) {

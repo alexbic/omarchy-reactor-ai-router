@@ -59,7 +59,7 @@ class Room:
         self.needed={}
         self.loaded={}
         self.cards={}
-        if pool.omarchy or not any(r['role']=='omarchy' for r in rows.values()):
+        if pool.omarchy or not any(r['role'] in ('omarchy','media') for r in rows.values()):
             return
         devices=native.gpus()
         for role,rule in pool.config.get('devices',{}).items():
@@ -67,11 +67,15 @@ class Room:
             if len(matches)==1 and not rule.get('unified'):
                 self.slots[role]=matches[0]['pci']
         for name,row in rows.items():
+            if row.get('media') and 'gpu' in self.slots:
+                # A separate engine cannot use llama-swap's implicit group eviction.
+                self.slots[name]=self.slots['gpu']
+                self.needed[name]=row['fileBytes']//1048576+2048
             if row['role']=='omarchy' and (info:=placement(name,devices)):
                 self.slots[name],self.needed[name]=info
 
     def slot(self,row):
-        return self.slots.get(row['id'] if row['role']=='omarchy' else row['role'])
+        return self.slots.get(row['id'] if row['role'] in ('omarchy','media') else row['role'])
 
     def busy(self,name):
         return any(v[0]==name for v in self.active.values())
@@ -104,14 +108,18 @@ class Room:
             return []
         return sorted(((size,name) for name,size in self.loaded.items()
                        if self.slot(self.rows[name])==slot and name!=row['id'] and not self.busy(name)
-                       and (row['role']=='omarchy' or self.rows[name]['role']=='omarchy')),reverse=True)
+                       and (row['role'] in ('omarchy','media') or self.rows[name]['role']=='omarchy')),reverse=True)
 
     def fits(self,row,warm,credit=0):
-        if row['role']=='omarchy':
+        if row['role'] in ('omarchy','media'):
             card=self.cards.get(self.slot(row))
             if row.get('active') or not card or not card['total']:
                 return True
-            return card['total']-card['used']+credit>=self.needed[row['id']]
+            need=self.needed[row['id']]
+            if row.get('media'):
+                # Both media workers allow host offload. Leave space for active buffers.
+                need=min(need,int(card['total']*0.85))
+            return card['total']-card['used']+credit>=need
         if credit:
             return self.pool.can_load(row,warm,credit)
         return self.pool.can_load(row,warm)
@@ -126,10 +134,10 @@ class Room:
     async def ensure(self,row,warm,session):
         # llama-swap already replaces the idle member of a native swap group.
         if not self.needed or not self.slot(row):
-            if not self.pool.can_load(row,warm):
+            if not row.get('media') and not self.pool.can_load(row,warm):
                 raise Rejected('memory_pressure',503)
             return
-        if row['role']!='omarchy' and self.fits(row,warm):
+        if row['role'] not in ('omarchy','media') and self.fits(row,warm):
             return
         await asyncio.to_thread(self.measure)
         if self.fits(row,warm):
@@ -157,7 +165,7 @@ class Room:
                 warm.pop(name,None)
             for _ in range(20):
                 await asyncio.sleep(.15)
-                if row['role']=='omarchy':
+                if row['role'] in ('omarchy','media'):
                     await asyncio.to_thread(self.measure)
                 if self.fits(row,warm):
                     return
