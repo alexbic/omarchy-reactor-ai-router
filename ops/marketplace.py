@@ -12,7 +12,7 @@ import time
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO/'src'))
-from reactor.paths import CHECKOUT, DATA, PLUGIN_ID
+from reactor.paths import CHECKOUT, DATA, PLUGIN_ID, LEGACY_PLUGIN_ID
 
 HOME = Path.home()
 UNIT = 'omarchy-reactor-ai-router.service'
@@ -67,6 +67,9 @@ def prepare(data, config):
 def preflight():
     if REPO != CHECKOUT or os.getuid()==0:
         raise SystemExit('Run as the desktop user in the checkout created by omarchy plugin add')
+    legacy = CHECKOUT.with_name(LEGACY_PLUGIN_ID)
+    if legacy.exists() or legacy.is_symlink():
+        raise SystemExit('Previous Reactor ID found. Follow the README migration instructions.')
     if CLI.is_symlink() and CLI.readlink()==REPO/'reactorctl':
         pass
     elif CLI.exists() or CLI.is_symlink():

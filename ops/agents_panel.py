@@ -6,8 +6,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
+from reactor.paths import PLUGIN_ID, LEGACY_PLUGIN_ID
 
 PLUGINS = Path(os.environ.get('OMARCHY_PATH', '/usr/share/omarchy')) / 'shell/plugins'
 STOCK = PLUGINS / 'agents'
@@ -16,7 +20,6 @@ CLONE_ID = USER + '.agents'
 LOCAL = Path.home() / '.config/omarchy/plugins'
 CLONE = LOCAL / CLONE_ID
 SETTINGS = Path(__file__).resolve().parents[1] / 'plugin'
-PLUGIN_ID = 'io.github.alexbic.reactor-ai-router'
 REACTOR = LOCAL / PLUGIN_ID
 CTL = Path.home()/'.local/bin/reactorctl'
 # Only the unmodified local 0.4 release may be replaced automatically.
@@ -157,8 +160,8 @@ def check_clone(directory, files):
         if name in LEGACY_MARKS and dst.read_bytes() == (SETTINGS/'assets'/LEGACY_MARKS[name]).read_bytes():
             continue
         if name == 'Panel.qml':
-            existing = dst.read_text()
-            if any(existing == changes(with_settings=settings, with_devices=devices, with_logo=False)[name]
+            existing = dst.read_text().replace('"summon", "'+LEGACY_PLUGIN_ID+'"', '"summon", "'+PLUGIN_ID+'"')
+            if existing == text or any(existing == changes(with_settings=settings, with_devices=devices, with_logo=False)[name]
                    for settings, devices in ((True, True), (True, False), (False, False))):
                 continue
         raise ValueError('Local changes in ' + str(dst))
@@ -232,21 +235,33 @@ def replace_settings(stage):
     expected = fingerprint(stage)
     if checksum.is_symlink() or REACTOR.is_symlink():
         raise ValueError('Unexpected symlink ' + str(REACTOR))
-    if REACTOR.exists():
-        current = fingerprint(REACTOR)
-        if current == expected:
+    legacy = LOCAL/LEGACY_PLUGIN_ID
+    if legacy.is_symlink():
+        raise ValueError('Unexpected symlink ' + str(legacy))
+    if legacy.exists() and REACTOR.exists():
+        raise ValueError('Both Reactor plugin IDs are installed. Check the migration guide.')
+    installed = legacy if legacy.exists() else REACTOR
+    if installed.exists():
+        current = fingerprint(installed)
+        if installed == REACTOR and current == expected:
             if not checksum.exists() or checksum.read_text().strip() != current:
                 checksum.write_text(current + '\n')
             return False
         if current != LEGACY_WIDGET and (not checksum.is_file() or checksum.read_text().strip() != current):
-            raise ValueError('Local changes in ' + str(REACTOR))
-    if REACTOR.exists():
-        if current == LEGACY_WIDGET:
-            run('omarchy', 'plugin', 'disable', PLUGIN_ID)
-        previous = Path(tempfile.mkdtemp(prefix='reactor-backup-', dir=LOCAL.parent))/PLUGIN_ID
-        REACTOR.rename(previous)
+            raise ValueError('Local changes in ' + str(installed))
+    previous = None
+    if installed.exists():
+        if installed == legacy or current == LEGACY_WIDGET:
+            run('omarchy', 'plugin', 'disable', installed.name)
+        previous = Path(tempfile.mkdtemp(prefix='reactor-backup-', dir=LOCAL.parent))/installed.name
+        installed.rename(previous)
         print('Previous widget saved in', previous)
-    stage.rename(REACTOR)
+    try:
+        stage.rename(REACTOR)
+    except OSError:
+        if previous:
+            previous.rename(installed)
+        raise
     checksum.write_text(expected + '\n')
     return True
 
@@ -273,6 +288,8 @@ def install_icons():
         source = panel/'assets'/f'reactor-logo-{variant}.svg'
         if icon.is_symlink() and icon.readlink() == source:
             continue
+        if icon.is_symlink() and icon.readlink() == LOCAL/LEGACY_PLUGIN_ID/'assets'/source.name:
+            icon.unlink()
         if icon.is_symlink() or icon.exists():
             raise ValueError('Local changes in ' + str(icon))
         icon.symlink_to(source)

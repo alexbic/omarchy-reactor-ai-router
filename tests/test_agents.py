@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from reactor.agents import AgentLine, record
+from reactor.agents import AgentLine, record, LEGACY_PLUGIN_ID, OWNER
 
 
 class AgentsTests(TestCase):
@@ -35,6 +35,14 @@ class AgentsTests(TestCase):
         self.assertTrue(self.line.publish(None))
         self.assertFalse(json.loads(path.read_text())['ready'])
         self.assertEqual(json.loads(path.read_text())['tierLabel'],'')
+
+    def test_upgrade_previous_owner(self):
+        self.line.path.parent.mkdir(parents=True)
+        self.line.path.write_text(json.dumps(dict(id='reactor',source=LEGACY_PLUGIN_ID)))
+        self.assertTrue(self.line.publish(self.snapshot))
+        record=json.loads(self.line.path.read_text())
+        self.assertEqual(record['source'],OWNER)
+        self.assertEqual(record['id'],'reactor')
 
     def test_fallback(self):
         self.snapshot.update(mode='auto',jevEnabled=True,jev='balance')

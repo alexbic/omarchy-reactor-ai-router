@@ -21,7 +21,7 @@ Both screenshots show the QML interface with sample devices and models. No model
 
 ```bash
 omarchy plugin add https://github.com/alexbic/omarchy-reactor-ai-router.git
-cd ~/.config/omarchy/plugins/io.github.alexbic.reactor-ai-router
+cd ~/.config/omarchy/plugins/alexbic.reactor-ai-router
 python3 -B ops/marketplace.py check
 ```
 
@@ -49,11 +49,15 @@ The dashboard reads CPU, DRM and available NVIDIA memory counters. Omarchy Local
 
 Local apps on this machine can use the loopback API without a token. Remote access, cloud inference and JEV start off. Enabling JEV can send a filtered request excerpt and model descriptions to TypeSafe, including for loopback callers. Cloud executors can receive the conversation. Use `X-Reactor-Local-Only: 1` from the first request for local processing. Network access uses a separate token and plain HTTP. Keep it on a trusted network. Review the provider, download and privacy sections below before enabling optional services.
 
+### Migrating the pre-release ID
+
+The plugin ID is now `alexbic.reactor-ai-router`. For a manual installation under `~/Projects`, follow the [native update steps](ops/ROLLBACK.md#обновление-нативной-установки). The installer backs up the recognized old panel and updates the settings shortcut. If you installed the pre-release **Git checkout** under `io.github.alexbic.reactor-ai-router`, use its removal instructions before updating it, then add the new ID using the installation steps above. Preserve the external data directory. Do not install both IDs. The service name, API routes and Agents provider ID stay the same.
+
 ### Updates
 
 ```bash
-omarchy plugin update io.github.alexbic.reactor-ai-router
-cd ~/.config/omarchy/plugins/io.github.alexbic.reactor-ai-router
+omarchy plugin update alexbic.reactor-ai-router
+cd ~/.config/omarchy/plugins/alexbic.reactor-ai-router
 python3 -B ops/marketplace.py check
 python3 -B ops/marketplace.py install
 ```
@@ -65,12 +69,12 @@ Existing setup files and loader choice are preserved. Marketplace paths for `pri
 Stop model requests and downloads first. If the installer created your Agents clone, disable it to restore the built-in panel. If the clone existed before setup, restore your backed-up version. Keep customizations you want before removing any clone.
 
 ```bash
-cd ~/.config/omarchy/plugins/io.github.alexbic.reactor-ai-router
+cd ~/.config/omarchy/plugins/alexbic.reactor-ai-router
 python3 -B ops/marketplace.py remove
 omarchy plugin disable "$USER.agents"
 omarchy plugin enable omarchy.agents
 cd ~
-omarchy plugin remove io.github.alexbic.reactor-ai-router
+omarchy plugin remove alexbic.reactor-ai-router
 ```
 
 The removal helper stops and disables the matching service and removes its unit and matching command and icon links. The disabled Agents clone, private data, keys, generated media, downloaded weights and model links remain on disk. Review them locally before deleting anything. Never remove a shared model directory or another plugin's files.
@@ -245,7 +249,7 @@ reactorctl source-folder ~/.models
 
 ## Адрес и настройки AUTO в виджете
 
-Для прямого открытия настроек из командной строки используйте `omarchy-shell shell summon io.github.alexbic.reactor-ai-router '{}'`.
+Для прямого открытия настроек из командной строки используйте `omarchy-shell shell summon alexbic.reactor-ai-router '{}'`.
 
 Нажмите на адрес API, чтобы его скопировать. Значок слева переключает локальный и сетевой режимы. При включении сетевого доступа справа в строке адреса появляется стрелка выбора IP, а ниже — маска токена, глаз и кнопки копирования и замены.
 
@@ -398,7 +402,7 @@ runtime/media-venv/bin/python -I -c 'from diffusers import StableVideoDiffusionP
 | Путь | Назначение |
 |---|---|
 | `src/reactor/` | Служба на Python 3.11+, aiohttp, PyYAML, политика, локальный и облачный адаптеры |
-| `plugin/` | Плагин QML с английским и русским каталогами, ID `io.github.alexbic.reactor-ai-router` |
+| `plugin/` | Плагин QML с английским и русским каталогами, ID `alexbic.reactor-ai-router` |
 | `private/` | Локальные настройки, ключи, список загрузок и правила AUTO. Не публиковать. |
 | `runtime/bin/` | Возможное место для llama-swap и llama-server. Пути задаются в конфигурации. |
 | `ops/` | Юнит systemd, установщик панели, импорт описаний и инструкция по миграции |

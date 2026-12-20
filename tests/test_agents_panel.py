@@ -47,6 +47,25 @@ class PanelInstallationTests(TestCase):
         self.assertEqual(target.read_text(), 'local edits')
         self.run.assert_not_called()
 
+    def test_legacy_id_upgrade(self):
+        legacy=panel.LOCAL/panel.LEGACY_PLUGIN_ID
+        with mock.patch.multiple(panel,REACTOR=legacy,PLUGIN_ID=panel.LEGACY_PLUGIN_ID), \
+             mock.patch.object(panel,'stage_settings') as stage:
+            def old(path):
+                path.mkdir()
+                (path/'manifest.json').write_text(json.dumps({'id':panel.LEGACY_PLUGIN_ID}))
+            stage.side_effect=old
+            panel.install_settings()
+            panel.install_icons()
+        self.run.reset_mock()
+        self.assertTrue(panel.install_settings())
+        self.assertTrue(panel.install_icons())
+        self.assertFalse(legacy.exists())
+        self.run.assert_any_call(('omarchy','plugin','disable',panel.LEGACY_PLUGIN_ID),check=True)
+        self.assertEqual(json.loads((panel.REACTOR/'manifest.json').read_text())['id'],panel.PLUGIN_ID)
+        self.assertTrue(list(panel.LOCAL.parent.glob('reactor-backup-*/'+panel.LEGACY_PLUGIN_ID)))
+        self.assertFalse(panel.install_settings())
+
     def test_window_icons_use_installed_assets_and_preserve_local_edits(self):
         panel.install_settings()
         with mock.patch.object(panel.shutil, 'which', return_value='/usr/bin/gtk-update-icon-cache'):
@@ -123,6 +142,14 @@ class PanelInstallationTests(TestCase):
             icon.write_text('custom')
             with self.assertRaisesRegex(ValueError, 'Local changes'):
                 panel.install(panel.CLONE, panel.changes())
+
+    def test_upgrade_gear_target_only(self):
+        self.make_clone()
+        target=panel.CLONE/'Panel.qml'
+        expected='"summon", "'+panel.PLUGIN_ID+'"'
+        target.write_text('"summon", "'+panel.LEGACY_PLUGIN_ID+'"')
+        panel.install(panel.CLONE,{'Panel.qml':expected})
+        self.assertEqual(target.read_text(),expected)
 
     def test_upgrade_known_agents_version_preserves_custom_edits(self):
         self.make_clone()

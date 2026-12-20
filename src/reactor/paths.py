@@ -4,10 +4,11 @@ import secrets
 from pathlib import Path
 
 CODE = Path(__file__).resolve().parents[2]
-PLUGIN_ID = 'io.github.alexbic.reactor-ai-router'
+PLUGIN_ID = 'alexbic.reactor-ai-router'
+LEGACY_PLUGIN_ID = 'io.github.alexbic.reactor-ai-router'
 CHECKOUT = Path.home()/'.config/omarchy/plugins'/PLUGIN_ID
 DATA = Path.home()/'.local/share/omarchy-reactor-ai-router'
-ROOT = DATA if CODE == CHECKOUT else CODE
+ROOT = DATA if CODE in (CHECKOUT, CHECKOUT.with_name(LEGACY_PLUGIN_ID)) else CODE
 
 
 def atomic(path, text):

@@ -34,7 +34,7 @@ python3 ops/agents_panel.py install
 
 ```bash
 omarchy plugin disable "$USER.agents"
-omarchy plugin disable io.github.alexbic.reactor-ai-router
+omarchy plugin disable alexbic.reactor-ai-router
 ```
 
 Для отката службы остановите её после завершения активных запросов. Восстановите совместимые версии кода, зависимостей, движков и локальных настроек из сохранённой копии. Убедитесь, что юнит указывает на восстановленный проект. Не заменяйте конфигурацию всей оболочки ради одного плагина.

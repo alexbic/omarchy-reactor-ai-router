@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 
 from .native import atomic, valid_id
+from .paths import PLUGIN_ID as OWNER, LEGACY_PLUGIN_ID
 
-OWNER = 'io.github.alexbic.reactor-ai-router'
 MODES = {'auto': 'AUTO', 'codex': 'Codex'}
 
 
@@ -61,7 +61,7 @@ class AgentLine:
                 if data == self.previous and not self.failed:
                     return True
                 current = json.loads(self.path.read_text())
-                if not isinstance(current, dict) or current.get('source') != OWNER:
+                if not isinstance(current, dict) or current.get('source') not in (OWNER, LEGACY_PLUGIN_ID) or current.get('id') != 'reactor':
                     raise ValueError
             elif snapshot is None:
                 return True

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "io.github.alexbic.reactor-ai-router",
+  "id": "alexbic.reactor-ai-router",
   "name": "Reactor AI Router",
   "version": "0.10.0",
   "author": "alexbic",
