@@ -36,13 +36,12 @@ def directory(value):
         pass
 
 
-def swap_paths(home, base):
+def swap_paths(home):
     configs = [home/'.config/llama-swap/config.yaml', home/'.config/llama-swap/config.yml',
                Path('/etc/llama-swap/config.yaml'), Path('/etc/llama-swap.yaml')]
     if os.getenv('LLAMA_SWAP_CONFIG'):
         configs.append(Path(os.environ['LLAMA_SWAP_CONFIG']))
-    legacy = list((home/'.reactor/reviews').glob('*/private/native-control/config.yaml'))[:8]
-    for config in configs + legacy:
+    for config in configs:
         models = read(config, True).get('models', {})
         if not isinstance(models, dict):
             continue
@@ -62,8 +61,6 @@ def swap_paths(home, base):
                     continue
                 if '..' in Path(value).parts:
                     continue
-                if config in legacy and value.startswith('/models/'):
-                    value = str(base/value[8:])
                 if value.startswith(('/', '~/')) and value.endswith('.gguf'):
                     yield str(Path(value).parent)
 
@@ -88,7 +85,7 @@ def locations(config, workdir):
     for p in [home, Path('/var/lib/ollama'), Path('/usr/share/ollama')]:
         yield 'Ollama', p/'.ollama/models'
     yield 'Ollama', '/var/lib/ollama/models'
-    for value in swap_paths(home, base):
+    for value in swap_paths(home):
         yield 'llama-swap', value
 
 

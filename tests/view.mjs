@@ -251,10 +251,16 @@ const escaped=JSON.stringify({model:"auto",messages:[{role:"user",content:prompt
 assert(example.includes("--json '" + escaped + "'"))
 console.log("UI and cURL examples OK")
 
+const leapDay = box.weightDate("2024-02-29")
+assert.deepEqual([leapDay.getFullYear(),leapDay.getMonth()+1,leapDay.getDate()],[2024,2,29])
+for (const bad of [null,undefined,[],0,"2023-02-29","2025-04-31","<img>","2025-01-01T00:00:00Z"])
+  assert.equal(box.weightDate(bad),null)
 const hf = {...open, id:"hf-"+"1".repeat(32),repo:"vendor/model",provider:"vendor/model",
   size:15*1073741824,model:"demo-Q4_K_M",stats:{likes:123,downloads:456,tags:["code"]}}
 const response = row => box.hubResult(JSON.stringify({offers:[row],more:false,skipped:0}))
 assert(response(hf))
+const dated = response({...hf,createdOn:"2025-05-01"}).offers
+assert.equal(box.onDisk(dated,[])[0].createdOn,"2025-05-01")
 assert(!response({...hf,stats:{likes:1,downloads:1,tags:["<img>"]}}))
 assert(!response({...hf,stats:{likes:-1,downloads:1,tags:[]}}))
 assert(!response({...hf,repo:"<b>"}))

@@ -39,6 +39,18 @@ class LibraryTests(TestCase):
         doc,self.lib.candidates=self.lib.scan()
         return doc
 
+    def test_swap_discovery_ignores_retired_reactor_archives(self):
+        archive=self.home/'.reactor/reviews/old/private/native-control/config.yaml'
+        archive.parent.mkdir(parents=True)
+        archive.write_text("models: {old: {cmd: 'server -m /models/old/model.gguf'}}")
+        active=self.home/'current.yaml'
+        active.write_text("models: {new: {cmd: 'server --model=/data/current/model.gguf'}}")
+        with mock.patch.dict('os.environ',{'LLAMA_SWAP_CONFIG':str(active)}), \
+             mock.patch.object(storage,'read',wraps=storage.read) as read:
+            paths=list(storage.swap_paths(self.home))
+        self.assertIn('/data/current',paths)
+        self.assertNotIn(archive,[call.args[0] for call in read.call_args_list])
+
     def test_stores_and_aliases(self):
         (self.home/'.lmstudio').mkdir()
         (self.home/'.lmstudio/settings.json').write_text(json.dumps(dict(downloadsFolder=str(self.base))))

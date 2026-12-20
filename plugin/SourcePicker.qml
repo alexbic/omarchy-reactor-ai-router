@@ -141,6 +141,18 @@ ColumnLayout {
     wrapMode: Text.Wrap
     Layout.fillWidth: true
   }
+  TextMetrics {
+    id: dateMetrics
+    font.family: Style.font.family
+    font.pixelSize: Style.font.caption
+    text: "8888-88-88"
+  }
+  TextMetrics {
+    id: sizeMetrics
+    font.family: Style.font.family
+    font.pixelSize: Style.font.caption
+    text: "8888.8 GiB"
+  }
   component Action: ReactorButton {
     enabled: !picker.busy
   }
@@ -697,7 +709,27 @@ ColumnLayout {
             elide: Text.ElideMiddle
           }
           Caption {
+            id: dateCell
+            readonly property var day: entry.modelData.weight ? State.weightDate(entry.modelData.createdOn) : null
+            readonly property string dateHint: day ? picker.tr.t("hfCreated").arg(text) : picker.tr.t("hfDateUnknown")
+            visible: !!entry.modelData.weight
             Layout.fillWidth: false
+            Layout.preferredWidth: dateMetrics.advanceWidth
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.NoWrap
+            opacity: day ? 0.85 : 0.5
+            text: day ? day.toLocaleDateString(Qt.locale(Commons.I18n.formatLocale),picker.tr.t("hfDateFormat")) : "—"
+            Accessible.name: dateHint
+            HoverHandler { id: dateHover }
+            PanelToolTip {
+              visible: dateHover.hovered
+              text: dateCell.dateHint
+            }
+          }
+          Caption {
+            Layout.fillWidth: false
+            Layout.preferredWidth: entry.modelData.weight ? sizeMetrics.advanceWidth : implicitWidth
+            horizontalAlignment: Text.AlignRight
             visible: !!text
             text: entry.modelData.unavailable ? picker.tr.t(picker.weights ? "nameTaken" : "unavailableCloud") :
               entry.modelData.missing ? picker.tr.t("fileMissing") :

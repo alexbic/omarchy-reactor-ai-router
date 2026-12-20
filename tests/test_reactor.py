@@ -85,6 +85,18 @@ class NativeTests(TestCase):
         pool.initial=['different']
         self.assertEqual(set(pool.available()),{'test-only'})
 
+    def test_documented_cpu_profile(self):
+        config=Path(__file__).resolve().parents[1]/'examples/config.cpu.json'
+        cfg=json.loads(config.read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg.update(server='/usr/bin/true',weights=tmp)
+            (Path(tmp)/'example.gguf').touch()
+            mapping=native.device_map('',[],cfg['devices'])
+            rows,skipped,doc=native.build(cfg,mapping,'dummy')
+            self.assertFalse(skipped)
+            self.assertIn('--device none',doc['models']['demo-cpu']['cmd'])
+            self.assertEqual(routing.choose(message(),rows,'auto',False)[0],'demo-cpu')
+
     def test_compiler(self):
         with tempfile.TemporaryDirectory() as d:
             file=Path(d)/'test.gguf'

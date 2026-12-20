@@ -1,0 +1,18 @@
+{
+  "loader": "native",
+  "server": "/opt/llama.cpp/llama-server",
+  "swap": "/opt/llama-swap/llama-swap",
+  "weights": "~/.models",
+  "devices": {},
+  "models": [
+    {
+      "id": "demo-cpu",
+      "file": "example.gguf",
+      "role": "cpu",
+      "ctx": 8192,
+      "tools": false,
+      "rank": 50,
+      "description": "Короткие ответы, объяснения и редактирование текста."
+    }
+  ]
+}

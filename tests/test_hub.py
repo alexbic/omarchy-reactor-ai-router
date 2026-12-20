@@ -68,6 +68,26 @@ class HubTests(IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Rejected,'unknown_source'):
             self.downloads.selected(['hf-'+'0'*32])
 
+    async def test_creation_day_for_all_variants(self):
+        doc = dict(self.doc, createdAt='2024-02-29T00:05:00.000Z', lastModified='2026-01-10T12:00:00Z',
+                   siblings=[self.file,dict(self.file,rfilename='demo-Q3_K_M.gguf')])
+        self.reply([self.info],doc)
+        result = await self.search(sort='lastModified')
+        self.assertEqual([r['createdOn'] for r in result['offers']],['2024-02-29']*2)
+        self.assertEqual(self.session.get.call_count,2)
+        for value in (None, [], '2023-02-29T00:00:00Z', '<img>', '2025-01-01T25:00:00Z'):
+            self.reply(dict(doc,createdAt=value))
+            result = await self.search(query=self.repo)
+            self.assertIsNone(result['offers'][0]['createdOn'])
+
+    def test_offline_weights_have_creation_dates(self):
+        rows = list(self.downloads.offers(self.folder, []))
+        self.assertTrue(rows)
+        for row in rows:
+            day = row['createdOn']
+            self.assertTrue(day)
+            self.assertEqual(hub.creation_day(day+'T00:00:00Z'), day)
+
     async def test_query_rejected_before_network(self):
         for args in [dict(query='https://other.net/user/model'),dict(query='../dir'),
                      dict(query='test/repo?token=123'),dict(sort='random'),dict(task='other'),

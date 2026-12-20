@@ -169,6 +169,7 @@ class Integration(IsolatedAsyncioTestCase):
                 reply=await self.r.chat(req)
                 self.assertIn(reply['X-Reactor-Model'],ROWS)
                 self.assertEqual(reply['X-Reactor-Selector'],'private')
+                self.assertEqual(reply['X-Reactor-Local-Only'],'1')
         self.r.codex.assert_not_awaited()
         self.post.assert_not_called()
 

@@ -326,6 +326,14 @@ function quantization(name) {
   return m ? m[1].replace("-", "_") : ""
 }
 
+// Construct a local calendar date. Parsing a UTC midnight directly can show the previous day.
+function weightDate(day) {
+  if (typeof day !== "string" || !/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(day)) return null
+  const parts = day.split("-").map(Number)
+  const d = new Date(parts[0], parts[1]-1, parts[2], 12)
+  return d.getFullYear() === parts[0] && d.getMonth() === parts[1]-1 && d.getDate() === parts[2] ? d : null
+}
+
 function weightRows(rows, quant, low, high) {
   const min = Number(low.replace(",",".")) * 1073741824
   const max = high ? Number(high.replace(",",".")) * 1073741824 : Infinity

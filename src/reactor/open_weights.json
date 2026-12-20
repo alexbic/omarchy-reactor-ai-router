@@ -2,6 +2,7 @@
   {
     "family": "DeepSeek",
     "repo": "unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF",
+    "createdOn": "2025-01-20",
     "revision": "097680e4eed7a83b3df6b0bb5e5134099cadf1b0",
     "file": "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
     "size": 4683073248,
@@ -10,6 +11,7 @@
   {
     "family": "DeepSeek",
     "repo": "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF",
+    "createdOn": "2025-01-20",
     "revision": "7b05b58b41f623e66fc74cd27b35475267b2f3e3",
     "file": "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf",
     "size": 8988109984,
@@ -18,6 +20,7 @@
   {
     "family": "Gemma",
     "repo": "unsloth/gemma-3-1b-it-GGUF",
+    "createdOn": "2025-03-12",
     "revision": "f0b45be0aac41bd6a100a4b5734cad5f67255bfb",
     "file": "gemma-3-1b-it-Q4_K_M.gguf",
     "size": 806058272,
@@ -26,6 +29,7 @@
   {
     "family": "Gemma",
     "repo": "unsloth/gemma-3-4b-it-GGUF",
+    "createdOn": "2025-03-12",
     "revision": "5a3566e716d80f709ed7b79817eaf7733d2a1fce",
     "file": "gemma-3-4b-it-Q4_K_M.gguf",
     "size": 2489894016,
@@ -34,6 +38,7 @@
   {
     "family": "Gemma",
     "repo": "unsloth/gemma-3-12b-it-GGUF",
+    "createdOn": "2025-03-12",
     "revision": "d15e4c7dc21dc55d56bf8549db57a71ad8a2a35d",
     "file": "gemma-3-12b-it-Q4_K_M.gguf",
     "size": 7300778336,
@@ -42,6 +47,7 @@
   {
     "family": "Ministral",
     "repo": "unsloth/Ministral-3-3B-Instruct-2512-GGUF",
+    "createdOn": "2025-12-02",
     "revision": "7564922f37fa5bbb62b87f09a55c12f1f91d7a6a",
     "file": "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
     "size": 2146497824,
@@ -50,6 +56,7 @@
   {
     "family": "Ministral",
     "repo": "unsloth/Ministral-3-8B-Instruct-2512-GGUF",
+    "createdOn": "2025-12-02",
     "revision": "3731507ec3e867db16d620f73e14d689125758f4",
     "file": "Ministral-3-8B-Instruct-2512-Q4_K_M.gguf",
     "size": 5198386720,
@@ -58,6 +65,7 @@
   {
     "family": "Qwen3",
     "repo": "Qwen/Qwen3-0.6B-GGUF",
+    "createdOn": "2025-05-05",
     "revision": "23749fefcc72300e3a2ad315e1317431b06b590a",
     "file": "Qwen3-0.6B-Q8_0.gguf",
     "size": 639446688,
@@ -66,6 +74,7 @@
   {
     "family": "Qwen3",
     "repo": "Qwen/Qwen3-1.7B-GGUF",
+    "createdOn": "2025-05-05",
     "revision": "90862c4b9d2787eaed51d12237eafdfe7c5f6077",
     "file": "Qwen3-1.7B-Q8_0.gguf",
     "size": 1834426016,
@@ -74,6 +83,7 @@
   {
     "family": "Qwen3",
     "repo": "Qwen/Qwen3-4B-GGUF",
+    "createdOn": "2025-05-05",
     "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
     "file": "Qwen3-4B-Q4_K_M.gguf",
     "size": 2497280256,
@@ -82,6 +92,7 @@
   {
     "family": "Qwen3",
     "repo": "Qwen/Qwen3-8B-GGUF",
+    "createdOn": "2025-05-03",
     "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
     "file": "Qwen3-8B-Q4_K_M.gguf",
     "size": 5027783488,
@@ -90,6 +101,7 @@
   {
     "family": "Qwen3",
     "repo": "Qwen/Qwen3-14B-GGUF",
+    "createdOn": "2025-05-01",
     "revision": "530227a7d994db8eca5ab5ced2fb692b614357fd",
     "file": "Qwen3-14B-Q4_K_M.gguf",
     "size": 9001752960,
@@ -98,6 +110,7 @@
   {
     "family": "Qwen3",
     "repo": "Qwen/Qwen3-32B-GGUF",
+    "createdOn": "2025-05-01",
     "revision": "938a7432affaec9157f883a87164e2646ae17555",
     "file": "Qwen3-32B-Q4_K_M.gguf",
     "size": 19762149024,
@@ -106,6 +119,7 @@
   {
     "family": "SmolLM2",
     "repo": "bartowski/SmolLM2-135M-Instruct-GGUF",
+    "createdOn": "2024-10-31",
     "revision": "09816acd5d99df7be770d85ea30822623dab342c",
     "file": "SmolLM2-135M-Instruct-Q4_K_M.gguf",
     "size": 105454432,
@@ -114,6 +128,7 @@
   {
     "family": "SmolLM2",
     "repo": "bartowski/SmolLM2-360M-Instruct-GGUF",
+    "createdOn": "2024-10-31",
     "revision": "7be6f65f1db715fe5dc5a4634c0d459b4eed42ec",
     "file": "SmolLM2-360M-Instruct-Q4_K_M.gguf",
     "size": 270590880,
@@ -122,6 +137,7 @@
   {
     "family": "SmolLM2",
     "repo": "bartowski/SmolLM2-1.7B-Instruct-GGUF",
+    "createdOn": "2024-10-31",
     "revision": "1f03464768bfcc0319fc50da8ff5fb20b6417ba2",
     "file": "SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
     "size": 1055609824,

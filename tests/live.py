@@ -39,9 +39,12 @@ async def test():
             if tools:
                 body.update(tools=tools,tool_choice='required')
             path=('/local-ai/'+model if pair else '')+CHAT
-            async with s.post(URL+path,headers=auth('pair' if pair else 'api'),json=body) as r:
+            headers=auth('pair' if pair else 'api')
+            headers['X-Reactor-Local-Only']='1'
+            async with s.post(URL+path,headers=headers,json=body) as r:
                 if r.status!=200:
                     raise ValueError(f'{model}: {r.status} '+(await r.text())[:150])
+                assert r.headers.get('X-Reactor-Local-Only')=='1'
                 actual=r.headers['X-Reactor-Model']
                 print('selected',actual,'reason',r.headers['X-Reactor-Reason'],'memory MiB',mem(),flush=True)
                 assert actual==expected

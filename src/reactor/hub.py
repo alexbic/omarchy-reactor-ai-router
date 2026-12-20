@@ -1,5 +1,6 @@
 """Explicit public Hugging Face searches. No credentials, prompts or local paths."""
 import asyncio
+from datetime import datetime
 import hashlib
 import json
 import re
@@ -58,10 +59,22 @@ def repository(row):
                 tags=[t for t in TASKS + CAPABILITIES if t and t in tags])
 
 
+def creation_day(value):
+    """Keep the Hub repository's UTC calendar day, independent of the client's time zone."""
+    if not isinstance(value, str) or not re.fullmatch(
+            r'20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z', value):
+        return None
+    try:
+        return datetime.fromisoformat(value).date().isoformat()
+    except ValueError:
+        return None
+
+
 def files(doc, repo):
     if not repository(doc) or doc['id'].lower() != repo.lower():
         raise Rejected('hub_private')
     repo = doc['id']
+    created = creation_day(doc.get('createdAt'))
     revision = doc.get('sha')
     if not isinstance(revision,str) or not re.fullmatch('[a-f0-9]{40}',revision):
         raise Rejected('hub_error')
@@ -80,7 +93,7 @@ def files(doc, repo):
         if not isinstance(sha,str) or not re.fullmatch('[a-f0-9]{64}',sha):
             continue
         key = 'hf-' + hashlib.sha256(f'{repo}/{revision}/{path}/{sha}'.encode()).hexdigest()[:32]
-        rows[key] = dict(repo=repo, family=repo, revision=revision, remote=path,
+        rows[key] = dict(repo=repo, family=repo, createdOn=created, revision=revision, remote=path,
                          file=path.split('/')[-1], size=size, sha256=sha)
         if len(rows) == MAX_FILES:
             break

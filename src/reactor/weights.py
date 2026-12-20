@@ -96,7 +96,7 @@ class Downloads:
             present = (path.name.lower(),item['size']) in existing
             yield dict(id=key,provider=item['family'],model=path.stem,repo=item['repo'],
                        external=False,weight=True,added=present,install=False,ctx=0,
-                       size=item['size'],unavailable=not present and os.path.lexists(path))
+                       createdOn=item.get('createdOn'),size=item['size'],unavailable=not present and os.path.lexists(path))
 
     def start(self, ids, folder, session, publish):
         if self.task and not self.task.done():
