@@ -23,9 +23,16 @@ _UFW = '/usr/bin/ufw'
 _PRIVATE = tuple(map(IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 _KINDS = ('ZeroTier', 'WireGuard', 'Tailscale', 'NetBird')
 _LOCK = '/run/ufw.lock'
+_PENDING = '/run/reactor-ufw.pending'
+_ACTIONS = ('allow', 'delete', 'check', 'reconcile-allow', 'reconcile-remove')
 _PACKAGE = '/usr/lib/python3.14/site-packages/ufw'
 CONFLICT = 10
 FAILED = 11
+LIVE_ONLY = 12
+SAVED_ONLY = 13
+UNCERTAIN = 14
+BOTH_PRESENT = 15
+BOTH_ABSENT = 16
 
 
 def _require(condition):
@@ -56,7 +63,11 @@ class Rule:
         return dict(state=state, subnet=self.subnet, port=self.port)
 
     def request(self, remove, digest):
-        return [digest, str(self.index), self.kind, 'UFW', 'delete' if remove else 'allow',
+        return self.operation('delete' if remove else 'allow', digest)
+
+    def operation(self, action, digest):
+        _require(action in _ACTIONS)
+        return [digest, str(self.index), self.kind, 'UFW', action,
                 self.name, self.subnet, self.ip, str(self.port)]
 
     @property
@@ -72,7 +83,7 @@ class Rule:
 
 def _request(args):
     digest, index, kind, marker, action, name, subnet, ip, port = args
-    _require(marker == 'UFW' and action in ('allow', 'delete') and kind in _KINDS)
+    _require(marker == 'UFW' and action in _ACTIONS and kind in _KINDS)
     _require(re.fullmatch('[0-9a-f]{64}', digest))
     _require(re.fullmatch('[1-9][0-9]{0,9}', index) and int(index) <= 0x7fffffff)
     _require(re.fullmatch('[1-9][0-9]{0,4}', port) and int(port) <= 65535)
@@ -81,7 +92,7 @@ def _request(args):
     _require(str(net) == subnet and net.prefixlen < 32 and IPv4Address(ip) in net)
     _require(any(net.subnet_of(private) for private in _PRIVATE))
     _require(net.prefixlen == 31 or IPv4Address(ip) not in (net.network_address, net.broadcast_address))
-    return Rule(name, ip, kind, int(port), subnet, int(index)), action == 'delete', digest
+    return Rule(name, ip, kind, int(port), subnet, int(index)), action, digest
 
 
 def _ip(operation):
@@ -487,17 +498,132 @@ def _stage(fd, text):
             os.unlink(name, dir_fd=fd)
 
 
+def _observed(lock, fd, rule, before, text, remove):
+    # Never infer the effect from a subprocess status or a successful rename.
+    after = _saved(fd, rule)
+    live = _active(text)
+    _check_lock(lock)
+    _check_directory(fd)
+    if live and after == before:
+        return SAVED_ONLY if remove else LIVE_ONLY
+    if (live and after.state == ('missing' if remove else 'configured')
+            and after.text == text and after.other == before.other):
+        return BOTH_ABSENT if remove else BOTH_PRESENT
+    return UNCERTAIN
+
+
+def _pending_time():
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+
+
+class _Pending:
+    """One boot-local intent under the native lock, never a caller-supplied path.
+
+    Intent alone cannot authorize adoption. Append the witness only after the
+    command returned cleanly AND we saw the exact transition under this lock.
+    Missing, stale or ambiguous evidence requires administrator inspection.
+    """
+    def __init__(self, lock, rule, before, text, remove):
+        held = os.fstat(lock)
+        chain = sha256('\n'.join(_kernel_input(text)).encode()).hexdigest()
+        self.binding = ' '.join([*rule.request(remove, before.digest), chain,
+                                 str(held.st_dev), str(held.st_ino), str(held.st_ctime_ns)])
+        self.identity = None
+
+    def _data(self, info, stamp):
+        return f'v1 {stamp} {info.st_dev} {info.st_ino} {self.binding}\n'.encode('ascii')
+
+    def _check(self, fd):
+        info = os.fstat(fd)
+        _trusted(info, stat.S_ISREG)
+        _require(stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1 and not os.listxattr(fd))
+        current = _regular(_PENDING)
+        _require(os.path.samestat(info, current) and info.st_ctime_ns == current.st_ctime_ns)
+        return info
+
+    def _write(self, fd, data):
+        _require(os.write(fd, data) == len(data))
+        os.fsync(fd)
+        self.identity = self._check(fd)
+
+    def start(self):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(_PENDING, flags, 0o600)
+        try:
+            self._write(fd, self._data(self._check(fd), _pending_time()))
+        finally:
+            os.close(fd)
+        _require(self.matches(verified=False))
+
+    def matches(self, *, verified=True):
+        try:
+            prior = _regular(_PENDING)  # reject links and special files before open
+            _require(0 < prior.st_size <= 1024 and stat.S_IMODE(prior.st_mode) == 0o600)
+            fd = os.open(_PENDING, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                data = os.read(fd, 1025)
+                info = self._check(fd)
+            finally:
+                os.close(fd)
+            _require(os.path.samestat(prior, info) and len(data) == info.st_size <= 1024)
+            if self.identity is not None:
+                _require(os.path.samestat(self.identity, info) and self.identity.st_ctime_ns == info.st_ctime_ns)
+            stamp = int(data.split(b' ', 2)[1])
+            _require(0 <= _pending_time() - stamp < 300_000_000_000)
+            _require(data == self._data(info, stamp) + (b'verified\n' if verified else b''))
+            self.identity = info
+            return True
+        except (OSError, ValueError, IndexError):
+            return False
+
+    def witness(self):
+        _require(self.matches(verified=False))
+        fd = os.open(_PENDING, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = self._check(fd)
+            _require(os.path.samestat(self.identity, info) and self.identity.st_ctime_ns == info.st_ctime_ns)
+            self._write(fd, b'verified\n')
+        finally:
+            os.close(fd)
+        _require(self.matches())
+
+    def clear(self):
+        current = _regular(_PENDING)
+        _require(os.path.samestat(self.identity, current) and self.identity.st_ctime_ns == current.st_ctime_ns)
+        os.unlink(_PENDING)
+
+
 def _transaction(args):
-    rule, remove, digest = _request(args)
+    rule, action, digest = _request(args)
     _program()
     with _native_lock() as lock, _directory() as fd:
         before = _saved(fd, rule)
-        if before.digest != digest or before.state != ('configured' if remove else 'missing'):
+        if before.digest != digest or before.state == 'conflict':
+            return CONFLICT
+        remove = before.state == 'configured'
+        check = action == 'check'
+        repair = action in ('reconcile-allow', 'reconcile-remove')
+        if not check and remove != (action in ('delete', 'reconcile-remove')):
             return CONFLICT
         _preflight()
-        if not _active(before.text):
-            return CONFLICT
         text = _edited(before.text, rule, remove)
+        pending = _Pending(lock, rule, before, text, remove)
+
+        def inspect():
+            try:
+                if _active(before.text):
+                    return CONFLICT if repair else 0
+                if (check or repair) and pending.matches() and _active(text):
+                    return SAVED_ONLY if remove else LIVE_ONLY
+                return CONFLICT
+            except (OSError, ValueError, subprocess.SubprocessError):
+                if check:
+                    return UNCERTAIN
+                raise
+
+        initial = inspect()
+        if initial in (CONFLICT, UNCERTAIN):
+            return initial
         deadline = _confirm()
         _check_vpn(rule)
         _listener(rule)
@@ -507,26 +633,67 @@ def _transaction(args):
             _check_directory(fd)
             return _saved(fd, rule) == before
 
+        def revalidate():
+            current = inspect()
+            if current == UNCERTAIN:
+                return UNCERTAIN
+            _listener(rule)
+            if current != initial or not unchanged():
+                return CONFLICT
+            if (not check or initial != 0) and not pending.matches(verified=check or repair):
+                return CONFLICT
+            _require(time.monotonic() < deadline)
+            return 0
+
         if not unchanged():
             return CONFLICT
-        with _stage(fd, text) as publish:
-            if not _active(before.text) or not unchanged():
-                return CONFLICT
-            _listener(rule)
-            _require(time.monotonic() < deadline)
-            # Never ask UFW to rewrite/reload either family and never delete
-            # by position. No retry or compensating mutation on uncertain I/O.
-            try:
-                _require(_iptables('-D' if remove else '-A', *rule.body.split()[1:]) == '')
-                _require(_active(text) and unchanged())
+        if check:
+            return revalidate() or initial
+
+        attempted = awaiting_verification = failed = False
+        try:
+            with _stage(fd, text) as publish:
+                if not repair:
+                    try:
+                        pending.start()
+                    except FileExistsError:
+                        return CONFLICT
+                try:
+                    if revalidate():
+                        return CONFLICT
+                    # No UFW rewrite/reload, positional delete, retry or rollback.
+                    attempted = True
+                finally:
+                    if not attempted and not repair:
+                        pending.clear()
+                if not repair:
+                    _require(_iptables('-D' if remove else '-A', *rule.body.split()[1:]) == '')
+                    awaiting_verification = True
+                    transitioned = _active(text) and unchanged()
+                    awaiting_verification = False
+                    _require(transitioned)
+                    pending.witness()
+                    _require(_active(text) and unchanged() and pending.matches())
                 publish()
-            finally:
-                after = _saved(fd, rule)
-                _check_lock(lock)
-                _check_directory(fd)
-        _require(after.state == ('missing' if remove else 'configured') and after.text == text
-                 and after.other == before.other and _active(text))
-        return 0
+        except (Exception, SystemExit):
+            if not attempted:
+                raise
+            failed = True
+
+        # Diagnose even when iptables raised after applying the change. A lost
+        # command acknowledgement is not authority to repair a later match.
+        try:
+            observed = _observed(lock, fd, rule, before, text, remove)
+            if observed in (BOTH_ABSENT, BOTH_PRESENT):
+                pending.clear()
+                return observed if failed else 0
+            if awaiting_verification and observed in (LIVE_ONLY, SAVED_ONLY):
+                pending.witness()  # transient read failure; exact transition now proven
+            elif not repair and pending.matches(verified=False):
+                pending.clear()
+            return observed
+        except (Exception, SystemExit):
+            return UNCERTAIN
 
 
 def main(args):

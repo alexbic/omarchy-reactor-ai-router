@@ -78,10 +78,16 @@ class Firewall(TestCase):
         self.rules = OWN
         self.sent, self.commands, self.effects = [], [], []
         self.writes = []
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(mock.patch.object(firewall.ufw, '_PENDING', str(root / 'pending')))
+        self.lock = self.enterContext((root / 'lock').open('wb'))
+        self.enterContext(mock.patch.object(firewall.ufw, '_trusted'))
         self.on_expect = self.on_write = self.after_write = lambda: None
         self.expect_code = self.pk_code = 0
         self.expect_stdout = b'ok\n'
         self.persist = True
+        self.live = None
+        self.publication_error = None
         self.enterContext(mock.patch.dict('os.environ', {
             'HOME': '/case', 'PRIVATE_ENV': 'SECRET', 'OMARCHY_PATH': '/untrusted', 'WAYLAND_DISPLAY': 'wayland-test',
         }, clear=True))
@@ -132,17 +138,29 @@ class Firewall(TestCase):
     def authorized(self, argv, channel):
         from reactor import ufw_transaction as tx
 
+        if self.live is None:
+            self.live = OWN in self.rules
+
+        def active(text):
+            return self.live == (OWN in text)
+
         def apply(action, *args):
+            self.live = action == '-A'
             self.writes.append('delete' if action == '-D' else 'allow')
             return ''
 
         def publish():
-            self.rules = self.rules.replace(OWN, '') if self.writes[-1] == 'delete' else self.rules + OWN
+            if self.publication_error == 'replace':
+                raise OSError('SECRET')
+            self.rules = self.rules + OWN if self.live else self.rules.replace(OWN, '')
+            if self.publication_error == 'sync':
+                raise OSError('SECRET')
 
         confirm = tx._confirm
-        with mock.patch.object(tx, '_native_lock'), mock.patch.object(tx, '_directory'), \
+        with mock.patch.object(tx, '_native_lock', return_value=nullcontext(self.lock.fileno())), \
+                mock.patch.object(tx, '_directory'), \
                 mock.patch.object(tx, '_check_lock'), mock.patch.object(tx, '_check_directory'), \
-                mock.patch.object(tx, '_preflight'), mock.patch.object(tx, '_active', return_value=True), \
+                mock.patch.object(tx, '_preflight'), mock.patch.object(tx, '_active', side_effect=active), \
                 mock.patch.object(tx, '_listener'), mock.patch.object(tx, '_stage', return_value=nullcontext(publish)), \
                 mock.patch.object(tx, '_iptables', side_effect=apply), \
                 mock.patch.object(tx, '_confirm', side_effect=lambda: confirm(channel)):
@@ -160,7 +178,8 @@ class Firewall(TestCase):
         self.assertEqual(code == 0, state in ('missing', 'configured'))
 
     def test_edits_require_exact_scope_after_generation_before_probing(self):
-        for verb in ('firewall-allow', 'firewall-remove'):
+        for verb in ('firewall-allow', 'firewall-remove', 'firewall-check',
+                     'firewall-reconcile-allow', 'firewall-reconcile-remove'):
             self.rules = '' if verb == 'firewall-allow' else OWN
             for args in (ARGS, [*ARGS, *SCOPE[:2]], [*ARGS, *SCOPE[2:]],
                          [PAIR, *SCOPE, '--generation', GEN], [*ARGS, *SCOPE[2:], *SCOPE[:2]],
@@ -315,19 +334,87 @@ class Firewall(TestCase):
                 self.assertEqual(options['cwd'], '/')
             self.assertEqual(sum(method == 'POST' for method, *_ in self.sent), 4)
             self.effects.clear()
-            self.expect(state, verb)
+            self.expect('conflict', verb)
             self.assertFalse(self.effects)
 
         self.assertEqual(self.writes, ['allow', 'delete'])
+
+    def test_opposite_edit_after_split_refuses_without_authorization(self):
+        for verb, split, opposite, final in [('allow', 'live-only', 'remove', 'configured'),
+                                             ('remove', 'saved-only', 'allow', 'missing')]:
+            with self.subTest(split=split, opposite=opposite), TemporaryDirectory() as tmp, \
+                    mock.patch('reactor.ufw_transaction._PENDING', str(Path(tmp) / 'pending')):
+                original = '' if verb == 'allow' else OWN
+                self.rules, self.live = original, bool(original)
+                self.writes.clear()
+                self.publication_error = 'replace'
+                self.expect(split, verb)
+                self.publication_error = None
+
+                self.effects.clear()
+                self.edit.reset_mock()
+                self.expect('conflict', opposite)
+                self.edit.assert_not_called()
+                self.assertFalse(self.effects)
+                self.assertEqual((self.rules, self.live), (original, not bool(original)))
+
+                self.expect(split, 'check')
+                self.expect(final, 'reconcile-' + verb)
+                self.expect(final, 'check')
+                self.assertEqual(self.writes, ['allow' if verb == 'allow' else 'delete'])
+
+    def test_each_check_and_file_only_repair_has_its_own_authorization(self):
+        self.rules = ''
+        for verb, old, split, new in [('allow', 'missing', 'live-only', 'configured'),
+                                      ('remove', 'configured', 'saved-only', 'missing')]:
+            self.effects.clear()
+            self.publication_error = 'replace'
+            self.expect(split, verb)
+            self.publication_error = None
+            self.expect(old)  # info deliberately knows only the file
+            self.expect(split, 'check')
+            self.expect(new, 'reconcile-' + verb)
+            self.expect(new, 'check')
+            self.expect('conflict', 'reconcile-' + verb)
+            self.assertEqual([cmd[0] for cmd, _ in self.effects],
+                             ['/usr/bin/omarchy-shell', '/usr/bin/pkexec'] * 5)
+            self.assertEqual([cmd[10] for cmd, _ in self.effects[1::2]],
+                             ['delete' if verb == 'remove' else verb, 'check', 'reconcile-' + verb,
+                              'check', 'reconcile-' + verb])
+        self.assertEqual(self.writes, ['allow', 'delete'])
+
+    def test_sync_error_and_lost_result_never_report_success(self):
+        self.rules = ''
+        self.publication_error = 'sync'
+        self.expect('both-present', 'allow')
+        self.expect('both-absent', 'remove')
+        for self.pk_code in (-9, 137, 14):
+            self.expect('uncertain', 'allow')
+        self.assertEqual(self.writes, ['allow', 'delete'])
+
+    def test_no_successful_check_without_a_handshake(self):
+        self.persist = False
+        self.expect('uncertain', 'check')
+        self.assertFalse(self.writes)
+
+    def test_check_and_recovery_reject_post_prompt_changes(self):
+        for verb in ('check', 'reconcile-allow', 'reconcile-remove'):
+            with self.subTest(verb=verb):
+                self.rules = OWN if verb == 'reconcile-remove' else ''
+                self.effects.clear()
+                self.on_write = lambda: setattr(self, 'rules', OWN.replace(TAG.encode().hex(), '4142'))
+                self.expect('conflict', verb)
+                self.assertEqual(len(self.effects), 2)
+                self.assertFalse(self.writes)
 
     def test_cancellation_or_failure_does_not_claim_success(self):
         self.rules = ''
         for self.pk_code, state in ((126, 'cancelled'), (127, 'failed'), (1, 'failed')):
             self.expect(state, 'allow')
         self.pk_code, self.persist = 0, False
-        self.expect('failed', 'allow')
+        self.expect('uncertain', 'allow')
         self.rules = OWN
-        self.expect('failed', 'remove')
+        self.expect('uncertain', 'remove')
 
         self.assertFalse(self.writes)
 
@@ -378,6 +465,7 @@ class Firewall(TestCase):
                                 (self.inventory, dict(interfaces=[]))):
                 with self.subTest(verb=verb, change=change), mock.patch.dict(doc):
                     self.rules = original
+                    self.live = bool(original)
                     def change_status(document: dict = doc, updates: dict = change):
                         document.update(updates)
                     self.on_write = change_status
@@ -393,7 +481,7 @@ class Firewall(TestCase):
 
     def test_post_edit_change_does_not_claim_success_or_retry(self):
         self.after_write = lambda: self.device.update(ifindex=19)
-        self.expect('failed', 'remove', known=False)
+        self.expect('uncertain', 'remove')
         self.assertEqual(self.rules, '')
         self.assertEqual(len(self.effects), 2)
 
@@ -414,7 +502,7 @@ class Firewall(TestCase):
         for error in (FileNotFoundError('SECRET'), subprocess.TimeoutExpired('SECRET', 120)):
             self.effects.clear()
             self.on_write = mock.Mock(side_effect=error)
-            self.expect('failed', 'remove')
+            self.expect('uncertain' if isinstance(error, subprocess.TimeoutExpired) else 'failed', 'remove')
             self.assertEqual(self.rules, OWN)
             self.assertEqual([args[0] for args, _ in self.effects], ['/usr/bin/omarchy-shell', '/usr/bin/pkexec'])
         self.effects.clear()
@@ -493,6 +581,22 @@ def _client():
 
 
 class EditLifetime(TestCase):
+    def test_worker_loss_and_partial_results_cross_real_pipe(self):
+        from reactor import firewall
+        rule = firewall.Rule(DEV, IP, 'ZeroTier', 19482, NET, 7)
+        before = firewall.ufw.Snapshot('missing', (), 'a' * 64)
+
+        def killed(*args):
+            os.kill(os.getpid(), signal.SIGKILL)
+
+        with TemporaryDirectory() as tmp, _test_lock(Path(tmp)) as fd:
+            for effect, expected in [(killed, 'uncertain'), (lambda *_: rule.result(''), 'uncertain'),
+                                     (lambda *_: rule.result('live-only'), 'live-only'),
+                                     (lambda *_: rule.result('both-present'), 'both-present')]:
+                with self.subTest(state=expected), mock.patch.object(firewall, '_edit', side_effect=effect):
+                    self.assertEqual(firewall._isolated_edit(fd, None, None, rule, before, 'firewall-allow'),
+                                     rule.result(expected))
+
     def test_parent_death_does_not_release_lock_before_readback(self):
         tests = Path(__file__).resolve().parent
         for verb, sig in [('allow', signal.SIGKILL), ('remove', signal.SIGTERM)]:

@@ -11,13 +11,14 @@ PLUGIN = Path(__file__).resolve().parents[1] / "plugin"
 GEN = "0123456789abcdef"
 INFO = ["firewall-info", "vpn:wg0:10.42.0.7", "--generation", GEN]
 ALLOW = ["firewall-allow", *INFO[1:], "--subnet", "10.42.0.0/24", "--port", "19032"]
+CHECK = ["firewall-check", *ALLOW[1:]]
 
 
 def reply(state, subnet="10.42.0.0/24", port=19032):
     return json.dumps(dict(state=state, subnet=subnet, port=port))
 
 
-# Only the shell's theme, button base and translations are stand-ins. Exercise
+# Only the shell's theme, button base and translation loader are stand-ins. Exercise
 # the real ReactorButton, State.js, layouts, Process and stdout/exit ordering.
 SHELL = '''
 import QtQuick
@@ -25,14 +26,18 @@ import Quickshell
 import Quickshell.Io
 
 FloatingWindow {
+  implicitWidth: 280; implicitHeight: 230; visible: true
+  Item {
   id: panel
-  implicitWidth: 420; implicitHeight: 180; visible: true
+  anchors.fill: parent
   property bool connected: true
   property bool opened: true
   property bool pending: false
   property var tr: QtObject {
+    property var messages: (MESSAGES)
     function t(key) {
-      return ["ufwConfirmAllow", "ufwConfirmRemove"].includes(key) ? key + " %1 %2 %3 Polkit" : key
+      if (messages) return messages[key] || ("MISSING_" + key)
+      return key.startsWith("ufwConfirm") && key !== "ufwConfirm" ? key + " %1 %2 %3 Polkit" : key
     }
   }
   property var vpn: ({name:"wg0",ip:"10.42.0.7",kind:"WireGuard",url:"http://10.42.0.7:19032/v1"})
@@ -68,6 +73,21 @@ FloatingWindow {
     return Array.from(item.children).some(child => displays(text, child))
   }
   function check(ok, why) { if (!ok) throw Error(why) }
+  function fits(item=ui) {
+    if (!item.visible) return
+    check(ui.width <= panel.width && ui.height <= panel.height, "panel overflow")
+    if (item.text) {
+      const pos = item.mapToItem(ui, 0, 0)
+      check(pos.x >= 0 && pos.x + item.width <= ui.width && pos.y + item.height <= panel.height,
+            "overflow: " + item.text)
+      check(!item.text.includes("MISSING_") && !item.truncated, item.text)
+      if (item.textFormat !== undefined)
+        check(item.textFormat === Text.PlainText && item.contentWidth <= item.width + 1 &&
+              item.contentHeight <= item.height + 1, "unsafe or clipped")
+      else check(item.width >= item.implicitWidth, "short button: " + item.text)
+    }
+    for (const child of item.children) fits(child)
+  }
   property var steps: [STEPS]
   property int step: 0
   Timer {
@@ -85,13 +105,14 @@ FloatingWindow {
     interval: 5000; running: true
     onTriggered: { console.error("UFW_TIMEOUT", panel.step); Qt.quit() }
   }
+  }
 }
 '''
 
 
 @unittest.skipUnless(shutil.which("qs") and shutil.which("bwrap"), "requires Quickshell and bubblewrap")
 class FirewallUI(unittest.TestCase):
-    def run_ui(self, steps, replies, *, expect_aborted=False):
+    def run_ui(self, steps, replies, *, expect_aborted=False, lang=None):
         self.assertTrue((PLUGIN / "FirewallSettings.qml").is_file(), "missing FirewallSettings.qml")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -115,7 +136,8 @@ Item {
   property string text; property string tooltipText; signal clicked()
   implicitWidth: text.length * 7 + 10; implicitHeight: 24
 }''')
-            (root / "shell.qml").write_text(SHELL.replace("STEPS", steps))
+            messages = (PLUGIN / "i18n" / f"{lang}.json").read_text() if lang else "null"
+            (root / "shell.qml").write_text(SHELL.replace("MESSAGES", messages).replace("STEPS", steps))
             client = root / ".local/bin/reactorctl"
             client.parent.mkdir(parents=True)
             client.write_text('''#!/usr/bin/python -B
@@ -162,6 +184,152 @@ sys.exit(code)
         ''', [(reply("missing"), 0, 0)])
         self.assertEqual(calls, [INFO])
 
+    def test_check_is_explicit_scoped_and_distinct_from_saved_info(self):
+        for lang, label, saved, present, absent in (
+            ("ru", "Проверить обе стороны", "Ядро не проверялось", "есть в ядре и в файле", "нет ни в ядре, ни в файле"),
+            ("en", "Check both", "Kernel not checked", "in the kernel and the file", "neither the kernel nor the file"),
+        ):
+            with self.subTest(lang=lang):
+                calls = self.run_ui('''
+                  () => {
+                    if (!shown("ufwAction")) return false
+                    check(shown("ufwCheck") && displays("LABEL") && displays("SAVED"), "saved only")
+                  },
+                  () => { fits(); click("ufwCheck") },
+                  () => {
+                    fits()
+                    for (const s of ["10.42.0.0/24", "wg0", "10.42.0.7:19032", "TCP", "Polkit"])
+                      check(displays(s), s)
+                    click("ufwCancel"); find("ufwConfirm").clicked()
+                    panel.opened = false; panel.opened = true
+                  },
+                  () => {
+                    if (!shown("ufwCheck")) return false
+                    check(displays("SAVED"), "auto read must not claim live")
+                    click("ufwCheck"); find("ufwAction").clicked(); find("ufwRefresh").clicked()
+                    click("ufwConfirm"); find("ufwConfirm").clicked()
+                    check(!shown("ufwCheck") && !shown("ufwAction"), "duplicate")
+                  },
+                  () => {
+                    if (!shown("ufwCheck")) return false
+                    check(displays("PRESENT") && !displays("SAVED"), "checked present")
+                    click("ufwCheck"); click("ufwConfirm")
+                  },
+                  () => {
+                    if (!shown("ufwCheck")) return false
+                    check(displays("ABSENT") && !displays("SAVED"), "checked absent")
+                  }
+                '''.replace("LABEL", label).replace("SAVED", saved).replace("PRESENT", present).replace("ABSENT", absent),
+                    [(reply(s), 0, 0) for s in ("missing", "configured", "configured", "missing")], lang=lang)
+                self.assertEqual(calls, [INFO, INFO, CHECK, CHECK])
+
+    def test_partial_change_and_check_offer_only_the_matching_file_repair(self):
+        for lang, add, remove, live, saved, file_only in (
+            ("ru", "Завершить добавление", "Завершить удаление", "может действовать",
+             "может вернуться при перезагрузке", "только файл UFW"),
+            ("en", "Finish adding", "Finish removing", "may still allow traffic",
+             "may return on reboot", "only the UFW file"),
+        ):
+            for verb, initial, partial, result, label, consequence in (
+                ("allow", "missing", "live-only", "configured", add, live),
+                ("remove", "configured", "saved-only", "missing", remove, saved),
+            ):
+                with self.subTest(lang=lang, verb=verb):
+                    calls = self.run_ui('''
+                      () => {
+                        if (!shown("ufwAction")) return false
+                        click("ufwAction"); click("ufwConfirm")
+                      },
+                      () => {
+                        if (!shown("ufwRefresh")) return false
+                        check(displays("CONSEQUENCE") && displays("LABEL"), "partial change")
+                        panel.snapshot = status(vpn)
+                      },
+                      () => {
+                        fits(); click("ufwAction"); click("ufwCancel")
+                        click("ufwCheck"); click("ufwConfirm")
+                      },
+                      () => {
+                        if (!shown("ufwRefresh")) return false
+                        check(displays("CONSEQUENCE") && displays("LABEL"), "partial check")
+                        click("ufwAction")
+                      },
+                      () => {
+                        fits()
+                        for (const s of ["10.42.0.0/24", "wg0", "10.42.0.7:19032", "TCP", "Polkit", "FILE_ONLY"])
+                          check(displays(s), s)
+                        click("ufwConfirm"); find("ufwConfirm").clicked(); find("ufwCheck").clicked()
+                      },
+                      () => {
+                        if (!shown("ufwRefresh")) return false
+                        check(shown("ufwAction") && !displays("LABEL") && !displays("CONSEQUENCE"), "repair")
+                      }
+                    '''.replace("CONSEQUENCE", consequence).replace("LABEL", label).replace("FILE_ONLY", file_only),
+                        [(reply(initial), 0, 0), (reply(partial), 1, 0), (reply(partial), 1, 0),
+                         (reply(result), 0, 0)], lang=lang)
+                    self.assertEqual(calls, [INFO, [f"firewall-{verb}", *ALLOW[1:]], CHECK,
+                                             [f"firewall-reconcile-{verb}", *ALLOW[1:]]])
+
+    def test_failed_changes_do_not_report_success_or_enable_blind_retries(self):
+        for lang, present, absent, unknown, durability in (
+            ("ru", "есть в ядре и в файле", "нет ни в ядре, ни в файле", "Состояние неизвестно", "не подтверждено"),
+            ("en", "in the kernel and the file", "neither the kernel nor the file", "State unknown", "not confirmed"),
+        ):
+            for state, expected in (("both-present", present), ("both-absent", absent), ("uncertain", unknown),
+                                    (None, unknown)):
+                with self.subTest(lang=lang, state=state):
+                    remove = state == "both-absent"
+                    calls = self.run_ui('''
+                      () => {
+                        if (!shown("ufwAction")) return false
+                        click("ufwAction"); click("ufwConfirm")
+                      },
+                      () => {
+                        if (!shown("ufwRefresh")) return false
+                        check(displays("EXPECTED") && displays("WARNING"), "failure details")
+                        check(!shown("ufwAction") && shown("ufwCheck"), "check only")
+                        find("ufwAction").clicked(); find("ufwConfirm").clicked()
+                        panel.snapshot = status(vpn)
+                      },
+                      () => { fits(); click("ufwCheck"); click("ufwConfirm") },
+                      () => {
+                        if (!shown("ufwRefresh")) return false
+                        check(!shown("ufwAction") && shown("ufwCheck"), "cancelled check")
+                      }
+                    '''.replace("EXPECTED", expected).replace("WARNING", unknown if expected == unknown else durability),
+                        [(reply("configured" if remove else "missing"), 0, 0), (reply(state) if state else "", 1, 0),
+                         (reply("cancelled"), 1, 0)], lang=lang)
+                    self.assertEqual(calls, [INFO, ["firewall-remove", *ALLOW[1:]] if remove else ALLOW, CHECK])
+
+    def test_repair_refusal_or_untrusted_result_only_allows_another_check(self):
+        errors = [(reply("conflict"), 1, "ufwConflict"), (reply("cancelled"), 1, "ufwCancelled"),
+                  (reply("failed"), 1, "ufwFailed"), (reply("unavailable", "", 0), 1, "ufwUnavailable"),
+                  (reply("live-only", "10.42.0.0/25"), 1, "ufwUncertain"),
+                  (reply("saved-only", port=19031), 1, "ufwUncertain"),
+                  (reply("saved-only"), 0, "ufwUncertain"), (reply("configured"), 1, "ufwUncertain"),
+                  (reply("live-only")[:-1] + ', "extra": "<img>"}', 1, "ufwUncertain"),
+                  (reply("missing")[:-1] + ', "state": "live-only"}', 1, "ufwUncertain"),
+                  ("", 0, "ufwUncertain")]
+        steps = ['''() => {
+          if (!shown("ufwRefresh")) return false
+          check(!shown("ufwAction"), "conflict")
+          click("ufwCheck"); click("ufwConfirm")
+        }''', '''() => {
+          if (!shown("ufwRefresh")) return false
+          click("ufwAction"); click("ufwConfirm")
+        }''']
+        for _, _, label in errors:
+            steps.append('''() => {
+              if (!shown("ufwRefresh")) return false
+              check(displays("LABEL") && !displays("<img") && !shown("ufwAction"), "expected LABEL")
+              click("ufwCheck"); click("ufwConfirm")
+            }'''.replace("LABEL", label))
+        steps.append('() => displays("ufwCheckedPresent") && shown("ufwAction")')
+        replies = [(reply("conflict"), 1, 0), (reply("live-only"), 1, 0),
+                   *((value, code, 0) for value, code, _ in errors), (reply("configured"), 0, 0)]
+        calls = self.run_ui(",".join(steps), replies)
+        self.assertEqual(calls, [INFO, CHECK, ["firewall-reconcile-allow", *ALLOW[1:]], *([CHECK] * len(errors))])
+
     def test_explicit_confirmation_only_then_fresh_info(self):
         calls = self.run_ui('''
           () => {
@@ -176,6 +344,7 @@ sys.exit(code)
           () => {
             click("ufwAction"); click("ufwConfirm"); find("ufwConfirm").clicked()
             check(!shown("ufwAction") && !shown("ufwRefresh") && !shown("ufwConfirm"), "busy")
+            check(displays("ufwApplying"), "change in progress is not a check")
           },
           () => {
             if (!displays("ufwConfigured")) return false
@@ -197,7 +366,8 @@ sys.exit(code)
                    reply("missing", "10.42.0.7/24"), reply("missing", "10.42.1.0/24"),
                    reply("configured", "0.0.0.0/0"), reply("missing", "10.42.0.0/33"),
                    reply("missing") + " " * 4096]
-        errors = [(reply("missing"), 1, 0), *((value, 0, 0) for value in invalid)]
+        errors = [(reply("missing"), 1, 0), (reply("live-only"), 1, 0), (reply("saved-only"), 1, 0),
+                  *((value, 0, 0) for value in invalid)]
         replies = [(reply("configured"), 0, 0), *errors, (reply("conflict"), 1, 0),
                    (reply("unavailable", "", 0), 1, 0), (reply("cancelled"), 1, 0),
                    (reply("failed"), 1, 0), (reply("missing"), 0, 0)]
@@ -302,6 +472,49 @@ sys.exit(code)
         changed = [*INFO[:-1], "fedcba9876543210"]
         self.assertEqual(calls, [INFO, ALLOW, changed, changed])
 
+    def test_disconnect_and_refresh_cannot_turn_a_lost_change_into_a_retry(self):
+        calls = self.run_ui('''
+          () => {
+            if (!shown("ufwAction")) return false
+            click("ufwAction"); click("ufwConfirm")
+          },
+          () => {
+            if (!started(2)) return false
+            panel.connected = false; panel.connected = true
+          },
+          () => {
+            if (!shown("ufwRefresh")) return false
+            check(displays("ufwUncertain") && !shown("ufwAction"), "lost change")
+            click("ufwRefresh")
+          },
+          () => {
+            if (!shown("ufwRefresh")) return false
+            check(!shown("ufwAction") && displays("ufwUncertain"), "file read is not a check")
+            click("ufwCheck"); click("ufwConfirm")
+          },
+          () => {
+            if (!shown("ufwRefresh")) return false
+            check(displays("ufwLiveOnly"), "not reconciled")
+            click("ufwAction"); panel.pending = true; panel.pending = false
+            find("ufwConfirm").clicked()
+            check(!shown("ufwConfirm"), "stale confirmation")
+            click("ufwCheck"); click("ufwConfirm")
+          },
+          () => {
+            if (!started(6)) return false
+            panel.opened = false; panel.opened = true
+          },
+          () => {
+            if (!shown("ufwRefresh")) return false
+            check(!shown("ufwAction") && !displays("ufwSavedOnly"), "stale check")
+            click("ufwCheck"); click("ufwConfirm")
+          },
+          () => displays("ufwCheckedAbsent") && shown("ufwAction")
+        ''', [(reply("missing"), 0, 0), (reply("configured"), 0, 0.15), (reply("missing"), 0, 0),
+              (reply("missing"), 0, 0), (reply("live-only"), 1, 0), (reply("saved-only"), 1, 0.15),
+              (reply("missing"), 0, 0), (reply("missing"), 0, 0)])
+        self.assertEqual(calls, [INFO, ALLOW, INFO, INFO, CHECK, CHECK, INFO, CHECK])
+
     def test_destroy_during_change_does_not_leave_client_running(self):
         calls = self.run_ui('''
           () => {
@@ -310,7 +523,11 @@ sys.exit(code)
           },
           () => { if (!started(2)) return false; loader.active = false },
           () => { loader.active = true },
-          () => displays("ufwMissing") && shown("ufwAction")
+          () => {
+            if (!shown("ufwRefresh")) return false
+            check(displays("ufwMissing") && displays("ufwUncertain"), "saved only after interruption")
+            check(!shown("ufwAction") && shown("ufwCheck"), "check before retry")
+          }
         ''', [(reply("missing"), 0, 0), (reply("configured"), 0, 0.3),
               (reply("missing"), 0, 0.5)], expect_aborted=True)
         self.assertEqual(calls, [INFO, ALLOW, INFO])

@@ -14,8 +14,8 @@ from . import ufw_transaction as ufw
 from .ufw_transaction import Rule, _ENV, _require, _saved
 
 # Release pin, never computed from a mutable checkout at authorization time.
-_SIZE = 22560
-_SHA = '4bb0e7b9489313d5d1f34145ae4dff443b9ed0dcbf7c3c1cf7fd9f06ff5b12dc'
+_SIZE = 29168
+_SHA = '3f17965d260d4a2df691a160b70b75ac583613defe7da062c28be57a1e7c5d05'
 _BOOTSTRAP = (
     '"Reactor UFW";import hashlib,sys;'
     f'd=sys.stdin.buffer.read({_SIZE + 1});'
@@ -35,9 +35,20 @@ def _payload():
     return data
 
 
+_OPERATIONS = {
+    'firewall-allow': ('allow', 'Reactor: разрешить TCP из подключённой подсети VPN в UFW'),
+    'firewall-remove': ('delete', 'Reactor: удалить правило UFW для VPN'),
+    'firewall-check': ('check', 'Reactor: сверить действующее и сохранённое правила UFW для VPN'),
+    'firewall-reconcile-allow': ('reconcile-allow', 'Reactor: сохранить действующее разрешение VPN в файле UFW'),
+    'firewall-reconcile-remove': ('reconcile-remove', 'Reactor: удалить недействующее разрешение VPN из файла UFW'),
+}
+_DIAGNOSTICS = {ufw.LIVE_ONLY: 'live-only', ufw.SAVED_ONLY: 'saved-only', ufw.UNCERTAIN: 'uncertain',
+                ufw.BOTH_PRESENT: 'both-present', ufw.BOTH_ABSENT: 'both-absent'}
+
+
 def _arguments(args):
     action, target, flag, generation, *scope = args
-    _require(action in ('firewall-info', 'firewall-allow', 'firewall-remove'))
+    _require(action == 'firewall-info' or action in _OPERATIONS)
     _require(flag == '--generation' and re.fullmatch('[0-9a-f]{16}', generation))
     if action == 'firewall-info':
         _require(not scope)
@@ -94,6 +105,7 @@ def _respond(channel, control, target, rule):
             challenge = channel.recv(33)
             _require(len(challenge) == 32 and _resolve(control, *target) == rule)
             channel.sendall(challenge)
+            return True
         except Exception:
             pass  # EOF is refusal, including on stale generation or IPC failure.
 
@@ -102,19 +114,34 @@ def _authorized(cmd, data, control, target, rule):
     # Keep stdin strictly payload + EOF (including the extra-byte check).
     # pkexec only inherits standard descriptors; fd 1 is a private duplex pair.
     worker, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    acknowledged = threading.Event()
+
+    def respond():
+        if _respond(worker, control, target, rule):
+            acknowledged.set()
+
     with child:
-        responder = threading.Thread(target=_respond, args=(worker, control, target, rule), daemon=True)
+        responder = threading.Thread(target=respond, daemon=True)
         responder.start()
-        return subprocess.run(['/usr/bin/pkexec', '--disable-internal-agent', *cmd], cwd='/', env=_ENV,
+        code = subprocess.run(['/usr/bin/pkexec', '--disable-internal-agent', *cmd], cwd='/', env=_ENV,
                               timeout=120, input=data, stdout=child.fileno(), stderr=subprocess.DEVNULL).returncode
+    if code == 0 or code in _DIAGNOSTICS:
+        responder.join(timeout=1)
+        if not acknowledged.is_set():
+            return ufw.UNCERTAIN
+    return code
 
 
-def _edit(fd, control, target, rule, snapshot, remove):
-    wanted = 'missing' if remove else 'configured'
+def _wanted(action, snapshot):
+    if action == 'firewall-check':
+        return snapshot.state
+    return 'missing' if action.endswith('-remove') else 'configured'
+
+
+def _edit(fd, control, target, rule, snapshot, action):
+    verb, reason = _OPERATIONS[action]
     data = _payload()
-    cmd = ['/usr/bin/python3', '-IBS', '-c', _BOOTSTRAP, *rule.request(remove, snapshot.digest)]
-    reason = ('Reactor: удалить правило UFW для VPN' if remove else
-              'Reactor: разрешить TCP из подключённой подсети VPN в UFW')
+    cmd = ['/usr/bin/python3', '-IBS', '-c', _BOOTSTRAP, *rule.operation(verb, snapshot.digest)]
     desktop = dict(_ENV, OMARCHY_PATH='/usr/share/omarchy')
     for key in ('XDG_RUNTIME_DIR', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'HYPRLAND_INSTANCE_SIGNATURE'):
         if key in os.environ:
@@ -131,21 +158,42 @@ def _edit(fd, control, target, rule, snapshot, remove):
         return rule.result('conflict' if before.state == 'conflict' else 'failed')
     try:
         code = _authorized(cmd, data, control, target, rule)
+    except FileNotFoundError:
+        code = ufw.FAILED
     except (OSError, subprocess.SubprocessError):
-        code = -1
-    _require(_resolve(control, *target) == rule)
-    after = _saved(fd, rule)
+        code = ufw.UNCERTAIN
+    try:
+        _require(_resolve(control, *target) == rule)
+        after = _saved(fd, rule)
+    except Exception:
+        if code in (ufw.FAILED, 126, 127):
+            raise  # early refusal, no transaction effect
+        return rule.result('uncertain')
     if code == 126:
         return rule.result('cancelled')
     if code == ufw.CONFLICT:
         return rule.result('conflict')
-    if (code or after.state != wanted or after.other != snapshot.other
-            or after.text != ufw._edited(snapshot.text, rule, remove)):
+    if code < 0 or code >= 128 or code == ufw.UNCERTAIN:
+        return rule.result('uncertain')
+    if code and code not in _DIAGNOSTICS:
         return rule.result('failed')
-    return rule.result(after.state)
+
+    # Validate the saved side independently, including non-success observations.
+    remove = snapshot.state == 'configured'
+    if code in (ufw.LIVE_ONLY, ufw.SAVED_ONLY):
+        if code != (ufw.SAVED_ONLY if remove else ufw.LIVE_ONLY) or after != snapshot:
+            return rule.result('uncertain')
+    elif verb == 'check':
+        if code or after != snapshot:
+            return rule.result('uncertain')
+    elif (code not in (0, ufw.BOTH_ABSENT if remove else ufw.BOTH_PRESENT)
+          or after.state != _wanted(action, snapshot) or after.other != snapshot.other
+          or after.text != ufw._edited(snapshot.text, rule, remove)):
+        return rule.result('uncertain')
+    return rule.result(_DIAGNOSTICS.get(code, after.state))
 
 
-def _isolated_edit(fd, control, target, rule, snapshot, remove):
+def _isolated_edit(fd, control, target, rule, snapshot, action):
     # Single-threaded reactorctl only. The panel can kill its direct child;
     # the worker inherits the same open file description (and its flock).
     rx, tx = os.pipe()
@@ -163,7 +211,7 @@ def _isolated_edit(fd, control, target, rule, snapshot, remove):
                 for entry in map(int, os.listdir('/proc/self/fd')):
                     if entry > 2 and entry not in (fd, tx):
                         os.closerange(entry, entry + 1)  # listdir's own FD is already closed
-                result = _edit(fd, control, target, rule, snapshot, remove)
+                result = _edit(fd, control, target, rule, snapshot, action)
                 payload = result['state'].encode('ascii')
                 if writer.write(payload) == len(payload):
                     code = 0
@@ -171,11 +219,14 @@ def _isolated_edit(fd, control, target, rule, snapshot, remove):
                 # Never unwind into the CLI, even on EPIPE after readback.
                 os._exit(code)
         writer.close()
-        _, status = os.waitpid(pid, 0)
-        _require(status == 0)
-        result = reader.read(16).decode('ascii')
-        _require(result in ('missing' if remove else 'configured', 'cancelled', 'conflict', 'failed'))
-        return rule.result(result)
+        try:
+            _, status = os.waitpid(pid, 0)
+            _require(status == 0)
+            result = reader.read(16).decode('ascii')
+            _require(result in (_wanted(action, snapshot), 'cancelled', 'conflict', 'failed', *_DIAGNOSTICS.values()))
+            return rule.result(result)
+        except (OSError, ValueError):
+            return rule.result('uncertain')
 
 
 def command(args, control):
@@ -190,11 +241,13 @@ def command(args, control):
             ufw._program()
             snapshot = _saved(fd, rule)
             state = snapshot.state
-            remove = action == 'firewall-remove'
-            if action == 'firewall-info' or state in ('conflict', 'missing' if remove else 'configured'):
+            if action == 'firewall-info' or state == 'conflict':
                 return rule.result(state)
+            if action in ('firewall-allow', 'firewall-remove') and state == _wanted(action, snapshot):
+                # The file alone cannot confirm the live rule. Checking requires explicit consent.
+                return rule.result('conflict')
             failure = 'failed'
-            return _isolated_edit(fd, control, target, rule, snapshot, remove)
+            return _isolated_edit(fd, control, target, rule, snapshot, action)
     except Exception:
         # No raw IPC, command or OS diagnostics cross the panel boundary.
         pass
