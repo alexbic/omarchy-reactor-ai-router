@@ -111,9 +111,19 @@ python3 -B ops/marketplace.py install --local
 
 Откройте **VPN → Настройки** для активной пары «интерфейс + IPv4-адрес». Нужны уже включённый UFW (`ENABLED=yes`), доступные для чтения `ufw.conf` и `user.rules` в `/etc/ufw/` и однозначный прямой маршрут ядра к частной подсети (RFC 1918). Для `/32`, адресов с `peer`, пересекающихся маршрутов и адресов вне этих диапазонов автоматического правила нет. Например, тестовый `192.0.2.1` ниже для UFW не подходит. Если активных пар несколько, настраивайте их по одной. Правило разрешает входящие TCP-соединения из всей подключённой частной подсети только через этот интерфейс, на выбранный IPv4-адрес и порт сетевого API. Если доступ нужен лишь части подсети, обратитесь к администратору.
 
-Нажмите **Добавить правило** или **Удалить правило**. Сверьте подсеть, интерфейс, адрес и порт, затем нажмите **Подтвердить** в панели и разрешите действие в Polkit. Reactor управляет только своим правилом при точном совпадении всех параметров. Чужие и неоднозначные правила он не меняет. IPv6 и сложные схемы настраивает администратор.
+Просмотр и **Обновить** только читают состояние UFW. Чтобы изменить правило, нажмите **Добавить правило** или **Удалить правило**. Сверьте подсеть, интерфейс, адрес и порт, затем нажмите **Подтвердить** в панели и разрешите действие в Polkit. После подтверждения в панели её закрытие не отменяет операцию. Для отмены отклоните запрос в Polkit.
 
-После подтверждения в панели её закрытие не отменяет операцию. Чтобы отменить запрос, отклоните его в окне Polkit. Не меняйте правила UFW параллельно. Перед повторной попыткой нажмите **Обновить** и проверьте состояние правила.
+Для изменения правил нужны проверенная сборка Arch UFW 0.36.2, системный Python 3.14 и `iptables-nft` (`/usr/bin/iptables` → `xtables-nft-multi`). Reactor сверяет программу `ufw` и её модули Python с фиксированными [контрольными суммами SHA-256](../src/reactor/ufw_transaction.py). Одного номера версии недостаточно. Если хотя бы одно условие не выполнено, Reactor откажет в изменении.
+
+Поддерживаются только простые конфигурации: стандартная структура `user.rules` и распознаваемые правила `allow`/`deny`, которые не конфликтуют с выбранной парой. Для добавления не должно быть совпадающего правила, для удаления нужна ровно одна запись с точными параметрами и меткой Reactor. Нестандартные записи и неоднозначные правила оставьте администратору.
+
+После разрешения Polkit Reactor берёт штатную блокировку UFW (`/run/ufw.lock`). Он заново проверяет VPN-интерфейс, адрес и маршрут, а также привязку слушающего TCP-сокета к выбранному интерфейсу, адресу и порту. Сохранённое состояние должно совпасть со снимком до запроса, а активная цепочка `ufw-user-input` — с сохранёнными входящими правилами в том же порядке. Если блокировка занята или предварительная проверка не прошла, Reactor не меняет правила.
+
+Под блокировкой Reactor добавляет или удаляет через `iptables` одно правило IPv4 в `ufw-user-input` по точным параметрам. Он проверяет цепочку, затем атомарно заменяет `/etc/ufw/user.rules`, изменив только блок этого правила, и сверяет оба результата. Reactor не перезагружает UFW и не меняет правила IPv6.
+
+**Изменение правила в ядре и замена файла — две отдельные операции.** При сбое правило в ядре уже может измениться, а файл остаться прежним. Автоматического повтора или отката нет. До повтора попросите администратора сравнить `iptables -S ufw-user-input` с `/etc/ufw/user.rules`. Кнопка **Обновить** показывает только сохранённое состояние.
+
+Не меняйте правила параллельно. Блокировка координирует только программы, которые используют тот же протокол UFW. Она не защищает от ручной правки файлов, прямых команд `iptables` или `nft` и действий root в обход блокировки.
 
 **Правило сохранено** означает, что запись есть в конфигурации UFW. Reactor не включает UFW. Этот статус не подтверждает, что клиент может подключиться, и не отменяет требование сетевого токена.
 
@@ -320,8 +330,28 @@ ss -ltn '( sport = :19480 or sport = :19482 )'
 6. **Сбой одной сети.** На стенде отключите первый туннель или уберите его IP. Когда Reactor обнаружит потерю, первая привязка должна исчезнуть, вторая по-прежнему должна отдавать каталог. Восстановите туннель. Убедитесь, что первая пара вернулась в `interfaces`, но порт на ней остался закрыт.
 7. **Новая сеть.** Подключите третий тестовый VPN-интерфейс с уникальным IP. Проверьте его обнаружение через `network-info` и отсутствие новой привязки в `ss`. Из третьей сети без токена проверьте, что соединение с новым IP на `19482` не устанавливается. Явно добавьте первую пару и убедитесь, что доступны только первая и вторая. Отключите оба туннеля по очереди. После обнаружения потери последней пары должен остаться только Local на `127.0.0.1:19480`. Восстановите туннели: без нового выбора порт `19482` не должен открыться.
 8. **Отключение всех адресов.** Снова включите обе пары. Повторите этот шаг отдельно в режиме Proxy. Выполните `reactorctl network-off` и повторите проверку портов. `19482` должен исчезнуть. Отдельный прокси может по-прежнему принимать TLS-соединения, но не должен отдавать каталог или переключаться на `19480`.
-9. **UFW (отдельный тест).** На стенде с включённым UFW выберите активную пару с [подходящей подсетью](#правило-ufw-для-vpn), например `10.77.0.1/24` без пересекающихся маршрутов. Начните с **Правила нет**. Проверьте, что отмена в Polkit не добавляет правило. После явного добавления проверьте **Правило сохранено**, точные параметры в UFW и доступ со второго устройства. Удалите это правило в панели, подтвердите оба запроса, нажмите **Обновить** и проверьте **Правила нет** и отсутствие записи в UFW. Сверьте, что другие правила не изменились.
+9. **UFW.** Отдельно выполните [проверку на одноразовом стенде](#проверка-ufw-на-одноразовом-стенде).
 10. **Смена профиля.** При активном VPN-only или Proxy перейдите на профиль Local. Проверьте, что `19482` закрыт, управляемый Helper удалён, а настройки моделей и провайдеров сохранились. Вернитесь на Network и убедитесь, что до явного выбора ни прежние VPN-адреса, ни прокси не получают доступ к API. Если стенд больше не нужен, выполните [явное удаление](../ops/ROLLBACK.md#удаление-из-каталога--marketplace-removal), проверьте отсутствие портов Reactor и управляемых сокетов Helper. Уберите тестовый маршрут прокси отдельно.
+
+### Проверка UFW на одноразовом стенде
+
+Только для администратора в **одноразовой изолированной ВМ** с локальной консолью, включённым UFW и работающим Polkit. Пример: активная [пара VPN](#правило-ufw-для-vpn) `wg0` + `10.77.0.1/24`, порт `19482`. Подставьте параметры стенда. Начните каждый сценарий с чистого снимка ВМ без правила для этой пары. Тестовые правки во время диалога допустимы только здесь.
+
+Во второй консоли администратора до и после каждого действия сравнивайте правила ядра (`iptables -S`, `ip6tables -S`) и содержимое `/etc/ufw/user.rules` и `/etc/ufw/user6.rules`. Для проверки меток и замены файла используйте `ufw status numbered`, `sha256sum /etc/ufw/user.rules` и `stat -c '%i %y %z' /etc/ufw/user.rules`.
+
+1. **Обычная работа.** В **VPN → Настройки** нажмите **Обновить**: ожидается **Правила нет**. Отклоните добавление в Polkit и убедитесь, что ничего не изменилось. Затем выберите **Добавить правило → Подтвердить**, разрешите действие в Polkit и нажмите **Обновить**. Проверьте **Правило сохранено** и ровно одну запись с нужными параметрами и меткой Reactor. Отдельно проверьте доступ со второго устройства. Так же подтвердите **Удалить правило**. После обновления проверьте **Правила нет**, отсутствие записи в UFW и сохранность остальных правил.
+2. **Конфликт при добавлении.** Подтвердите добавление в панели, но оставьте диалог Polkit открытым. Во второй консоли создайте эквивалентное правило администратора: `ufw allow in on wg0 proto tcp from 10.77.0.0/24 to 10.77.0.1 port 19482 comment lab-admin`.
+3. **Конфликт при удалении.** Сначала добавьте правило Reactor как в шаге 1. Подтвердите удаление в панели. Пока открыт диалог Polkit, выполните команду из шага 2: она должна заменить метку Reactor на `lab-admin` при тех же параметрах.
+
+В каждом из шагов 2 и 3 **до разрешения в Polkit** убедитесь, что для пары есть ровно одно правило с комментарием `lab-admin`. Зафиксируйте результаты проверок из начала раздела. Если диалог не появился, закрылся до сверки или правило администратора не сохранилось, сценарий не проверен. Разрешите действие в Polkit: ожидается отказ Reactor без повторной попытки. Нажмите **Обновить** и повторите сверку. Правило администратора и его комментарий должны остаться на месте, без дубликата и смены метки. Остальные правила, контрольная сумма, номер inode и времена изменения файла должны совпасть со снимком перед разрешением.
+
+Отдельно проверьте сохранность сторонних правил, каждый раз с чистого снимка ВМ:
+
+- В `user.rules` после `### END RULES ###` перед `COMMIT` добавьте вручную правило для `ufw-user-output`. Попробуйте добавить правило Reactor. Ожидается отказ без изменений в файлах и ядре.
+- Добавьте постороннее правило только в ядро (`runtime-only`) в `ufw-user-input`. Ожидается такой же отказ из-за расхождения с файлом.
+- Добавьте только в ядро два правила: одно в `ufw-user-output`, другое в отдельную цепочку IPv6. Добавьте и удалите правило Reactor. На каждом шаге должна меняться только его запись в IPv4 и `user.rules`. Проверьте, что обе посторонние записи сохранились, а `user6.rules` не изменился.
+
+После проверки уничтожьте ВМ.
 
 ## English summary
 
@@ -339,9 +369,25 @@ In the panel, **Access** shows the active mode, not proof of remote connectivity
 
 On **VPN**, use **Add** or **Replace proxy**. Open **Settings** to add another pair or **Remove** the selected one. Use **VPN address** to switch between active pairs. On **Reverse Proxy**, enter `https://host[:port]/v1` and click **Apply** to replace all VPN listeners. A failed replacement can leave the old listeners closed. To stop remote access, choose **Local → Disable network access**.
 
-**Optional UFW rule.** Under **VPN → Settings**, the active IPv4 pair needs an unambiguous, directly connected RFC 1918 subnet. No `/32`, peer addresses, overlapping routes or documentation addresses like `192.0.2.1`. UFW must already be enabled (`ENABLED=yes`), with readable `/etc/ufw/ufw.conf` and `/etc/ufw/user.rules`. If several pairs are active, configure them one at a time. The rule allows inbound TCP from the connected private subnet on that interface to that exact address and API port. Each change requires explicit confirmation in the panel and Polkit approval. Reactor never enables UFW or changes unrelated or ambiguous rules. **Rule saved** does not prove that a client can connect. Remove an unneeded rule **while the pair is still active**. Losing a tunnel, changing addresses, ports, modes or profiles, disabling access and uninstalling Reactor all leave the rule in place. If the pair is gone, ask the administrator to clean up; do not reopen access just to remove a rule. Leave IPv6 and complex policies to an administrator.
+<a id="optional-ufw-rule"></a>
 
-Once you confirm in the panel, closing it does not cancel the operation. To cancel, decline the request in the Polkit dialog. Do not edit UFW rules while the operation is in progress. Before retrying, click **Refresh** and check the rule status.
+**Optional UFW rule.** Under **VPN → Settings**, the active IPv4 pair needs an unambiguous, directly connected RFC 1918 subnet. No `/32`, peer addresses, overlapping routes or documentation addresses like `192.0.2.1`. UFW must already be enabled (`ENABLED=yes`), with readable `/etc/ufw/ufw.conf` and `/etc/ufw/user.rules`. If several pairs are active, configure them one at a time. The rule allows inbound TCP from the entire connected private subnet on that interface to that exact address and API port.
+
+Viewing the rule and clicking **Refresh** are read-only. For **Add rule** or **Remove rule**, check the subnet, interface, address and port, then click **Confirm** and approve in Polkit. Closing the panel after confirmation does not cancel the operation. To cancel, decline the Polkit request.
+
+Edits require the verified Arch UFW 0.36.2 build, system Python 3.14 and `iptables-nft` (`/usr/bin/iptables` → `xtables-nft-multi`). Reactor checks the `ufw` launcher and its Python modules against [pinned SHA-256 checksums](../src/reactor/ufw_transaction.py). A matching version number alone is not enough. Reactor refuses edits if any requirement fails.
+
+Only simple configurations qualify: a standard `user.rules` layout and recognized `allow`/`deny` rules that do not conflict with the selected pair. Adding requires no existing match. Removal requires exactly one entry with the expected parameters and Reactor label. Leave custom entries and ambiguous rules to an administrator.
+
+After Polkit approval, Reactor takes UFW’s native lock (`/run/ufw.lock`). It rechecks the VPN interface, address, route and active TCP listener bound to that interface, address and port. The saved state must match the pre-prompt snapshot, and the live `ufw-user-input` chain must match the saved input rules in order. A busy lock or failed preflight check stops the edit before any rule changes.
+
+Under the lock, Reactor uses `iptables` to add or delete one live IPv4 rule in `ufw-user-input` by exact specification. It checks the chain, then atomically replaces `/etc/ufw/user.rules` with only that rule’s block changed and verifies both results. It does not reload UFW or change IPv6 rules.
+
+**The kernel and file updates are not a single atomic operation.** A failure can leave the kernel updated but the file unchanged. There is no automatic retry or rollback. Before retrying, ask an administrator to compare `iptables -S ufw-user-input` with `/etc/ufw/user.rules`. **Refresh** shows only the saved state.
+
+Do not edit rules in parallel. The lock coordinates only programs that follow the same UFW locking protocol. It cannot prevent manual file edits, direct `iptables` or `nft` commands, or root changes that bypass the lock.
+
+Reactor never enables UFW. **Rule saved** does not prove connectivity. Clients still need a network token. Remove an unneeded rule **while the pair is still active**. Losing a tunnel, changing addresses, ports, modes or profiles, disabling access and uninstalling Reactor all leave the rule in place. If the pair is gone, ask the administrator to clean up; do not reopen access just to remove a rule. Leave IPv6 and complex policies to an administrator.
 
 **Interrupted installation.** If you decline the Polkit request, the installer does not prompt again automatically. The Reactor service may remain stopped. [Check the service and sockets](../ops/ROLLBACK.md#проверка--verification) before retrying. To finish, rerun `check` and `install` with an explicit `--network` or `--local` flag. To stay on Local and remove this installation's Helper after a failed switch to Network, rerun `python3 -B ops/marketplace.py install --local` and approve removal in Polkit. Do not delete Helper files by hand.
 
@@ -388,5 +434,25 @@ These are manual checks for an isolated lab, not test results. [The loopback tes
 3. An invalid token must return `401`; the same valid token must return `200` and the catalog on every active URL. Rotate it in the lab: verify `401` with the old token and `200` with the new one. For `POST /v1/chat/completions` with a local text model, send `stream: true` and `X-Reactor-Local-Only: 1`. Check the response header and incremental SSE delivery.
 4. Without credentials, try the host’s LAN IP on `19480` and `19482`, and the proxy’s external address on `80`, `19480` and `19482`. TCP must not connect; even `401` means the port is exposed. In VPN mode route a request to the **same VPN IP** through a different ingress interface. Verify the attempt reaches that interface but cannot connect. A missing route proves nothing about the socket binding. Restore the correct tunnel route and repeat the positive check. Separately test denial for devices excluded by VPN or firewall policy.
 5. Remove one pair and verify the other still works. Add it back, then bring down its tunnel or remove its IP. After detection, verify the affected listener disappears while the other still returns `200`. Restore the tunnel and add a third interface: discovery must not open either address. Lose the last active pair and verify only Local remains. Test `reactorctl network-off` separately in VPN and Proxy modes: `19482` must disappear. A running proxy must not return a catalog or fall back to `19480`.
-6. For an optional UFW test, use a suitable lab subnet such as `10.77.0.0/24`. Start with **No rule found**. Cancel a proposed addition in Polkit and check that nothing changed. Use **Add rule → Confirm**, approve in Polkit, then **Refresh**. Verify **Rule saved**, the exact rule in UFW and the remote result separately. Use **Remove rule → Confirm**, approve in Polkit and refresh. Verify **No rule found**, absence in UFW and unchanged unrelated rules.
+6. For UFW, run the [disposable lab checks](#ufw-checks-in-a-disposable-lab) separately.
 7. Switch to the Local profile. Verify the managed Helper and remote listeners are gone and model settings remain. Switching back to Network must not restore old routes. For [explicit removal](../README.md#removal), run `python3 -B ops/marketplace.py remove` without flags from the plugin checkout **before** removing the plugin. Verify the user service, managed Helper sockets and Reactor listeners are gone. Remove any dedicated proxy route separately.
+
+### UFW checks in a disposable lab
+
+Administrators only: use a **disposable, isolated VM** with a local console, UFW enabled and working Polkit prompts. Example: active VPN pair `wg0` + `10.77.0.1/24`, port `19482`. Substitute the lab values. Start each case from a clean VM snapshot with no rule for this pair. Make deliberate changes during a prompt only in this lab.
+
+From a second administrator console, compare live rules (`iptables -S`, `ip6tables -S`) and the contents of `/etc/ufw/user.rules` and `/etc/ufw/user6.rules` before and after each action. To check labels and detect file replacement, use `ufw status numbered`, `sha256sum /etc/ufw/user.rules` and `stat -c '%i %y %z' /etc/ufw/user.rules`.
+
+1. **Normal operation.** In **VPN → Settings**, click **Refresh** and check for **No rule found**. Decline an addition in Polkit and verify nothing changed. Then choose **Add rule → Confirm**, approve in Polkit and click **Refresh**. Check for **Rule saved** and exactly one entry with the expected parameters and Reactor label. Test access from a second device separately. Confirm **Remove rule** the same way. Refresh and verify **No rule found**, absence in UFW and unchanged unrelated rules.
+2. **Add conflict.** Confirm addition in the panel but leave the Polkit prompt open. In the second console, add an equivalent administrator rule: `ufw allow in on wg0 proto tcp from 10.77.0.0/24 to 10.77.0.1 port 19482 comment lab-admin`.
+3. **Remove conflict.** First add the Reactor rule as in step 1. Confirm removal in the panel. While the Polkit prompt is open, run the command from step 2 to replace the Reactor label with `lab-admin` on the same rule.
+
+In **each** conflict case, **before approving in Polkit**, verify exactly one matching rule with the `lab-admin` comment. Record the checks above. If the prompt is missing, closes early or the administrator rule is not in place, the case was not tested. Approve in Polkit. Expect Reactor to refuse the change without retrying. Click **Refresh** and repeat the checks. The administrator rule and comment must remain intact, with no duplicate, deletion or relabeling. Compare the other rules, checksum, inode, mtime and ctime with the snapshot taken just before approval. None should change.
+
+Check unrelated rules separately, each time from a clean VM snapshot:
+
+- Manually insert a `ufw-user-output` rule after `### END RULES ###` and before `COMMIT` in `user.rules`. Try adding the Reactor rule. Expect refusal with no file or kernel changes.
+- Add a runtime-only rule to `ufw-user-input`. Expect the same refusal because the chain no longer matches the file.
+- Place runtime-only rules in `ufw-user-output` and a separate IPv6 chain. Add and remove the Reactor rule. At each step, only its live IPv4 entry and corresponding block in `user.rules` should change. Verify both runtime-only rules remain and `user6.rules` is unchanged.
+
+Discard the VM after testing.

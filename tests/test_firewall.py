@@ -1,5 +1,5 @@
-"""Offline reactorctl tests: no sockets, actual network state, UFW or Polkit."""
-from contextlib import contextmanager, redirect_stdout, redirect_stderr
+"""Offline reactorctl tests: anonymous IPC only, no network, UFW or Polkit."""
+from contextlib import contextmanager, nullcontext, redirect_stdout, redirect_stderr
 import fcntl
 from io import StringIO
 import json
@@ -54,6 +54,7 @@ TAG = 'REACTOR-ZeroTier-19482'
 HEADER = f'### tuple ### allow tcp 19482 {IP} any {NET} in_{DEV} comment={TAG.encode().hex()}'
 BODY = f'-A ufw-user-input -i {DEV} -p tcp -d {IP} --dport 19482 -s {NET} -j ACCEPT'
 OWN = HEADER + '\n' + BODY + '\n'
+PREFIX = '*filter\n:ufw-user-input - [0:0]\n:ufw-user-output - [0:0]\n:ufw-user-forward - [0:0]\n### RULES ###\n'
 
 
 class Firewall(TestCase):
@@ -71,11 +72,13 @@ class Firewall(TestCase):
                            addr_info=[self.addr])
         self.route = dict(dst=NET, dev=DEV, protocol='kernel', scope='link', prefsrc=IP, flags=[])
         self.addresses = [self.device]
+        self.link = dict(ifname=DEV, ifindex=7, linkinfo=dict(info_kind='tun', info_data=dict(type='tap')))
         self.routes = [dict(dst='default', gateway='192.168.1.1', dev='eth0'), self.route]
         self.conf = 'ENABLED=yes\nLOGLEVEL=low\n'
         self.rules = OWN
         self.sent, self.commands, self.effects = [], [], []
-        self.on_expect = self.on_write = lambda: None
+        self.writes = []
+        self.on_expect = self.on_write = self.after_write = lambda: None
         self.expect_code = self.pk_code = 0
         self.expect_stdout = b'ok\n'
         self.persist = True
@@ -88,8 +91,8 @@ class Firewall(TestCase):
         self.enterContext(mock.patch('os.geteuid', return_value=1001))
         self.enterContext(mock.patch('subprocess.run', side_effect=self.run_process))
         self.enterContext(mock.patch('reactor.firewall._locked')).return_value.__enter__.return_value = 45
-        self.enterContext(mock.patch('reactor.firewall._read', side_effect=self.read))
-        self.enterContext(mock.patch('reactor.firewall._program'))
+        self.enterContext(mock.patch('reactor.ufw_transaction._read', side_effect=self.read))
+        self.enterContext(mock.patch('reactor.ufw_transaction._program'))
 
     def send(self, method, path, body, headers):
         self.sent.append((method, path, json.loads(body) if body else None))
@@ -98,11 +101,11 @@ class Firewall(TestCase):
         doc = self.status if self.sent[-1][0] == 'GET' else self.inventory
         return mock.Mock(status=200, read=lambda size: json.dumps(doc).encode())
 
-    def read(self, fd, name):
+    def read(self, fd, name, *, fingerprint=None):
         if name == 'ufw.conf':
             return self.conf
         if name == 'user.rules':
-            return '*filter\n:ufw-user-input - [0:0]\n### RULES ###\n' + self.rules + '### END RULES ###\nCOMMIT\n'
+            return PREFIX + self.rules + '### END RULES ###\nCOMMIT\n'
         raise AssertionError(name)
 
     def run_process(self, argv, **kwargs):
@@ -116,10 +119,37 @@ class Firewall(TestCase):
                 self.on_write()
                 code = self.pk_code
                 if self.persist and not code:
-                    self.rules = self.rules.replace(OWN, '') if argv[3] == 'delete' else self.rules + OWN
+                    if argv[2] == '/usr/bin/ufw':
+                        # Legacy handoff attempts a write without checking the post-Polkit state.
+                        self.writes.append(argv[3])
+                    else:
+                        code = self.authorized(argv, kwargs['stdout'])
+                        self.after_write()
             return subprocess.CompletedProcess(argv, code, b'SECRET', b'SECRET')
-        doc = {'addr': self.addresses, 'route': self.routes}[argv[-1]]
+        doc = {'addr': self.addresses, 'route': self.routes, 'link': [self.link]}[argv[-1]]
         return subprocess.CompletedProcess(argv, 0, json.dumps(doc).encode(), b'SECRET')
+
+    def authorized(self, argv, channel):
+        from reactor import ufw_transaction as tx
+
+        def apply(action, *args):
+            self.writes.append('delete' if action == '-D' else 'allow')
+            return ''
+
+        def publish():
+            self.rules = self.rules.replace(OWN, '') if self.writes[-1] == 'delete' else self.rules + OWN
+
+        confirm = tx._confirm
+        with mock.patch.object(tx, '_native_lock'), mock.patch.object(tx, '_directory'), \
+                mock.patch.object(tx, '_check_lock'), mock.patch.object(tx, '_check_directory'), \
+                mock.patch.object(tx, '_preflight'), mock.patch.object(tx, '_active', return_value=True), \
+                mock.patch.object(tx, '_listener'), mock.patch.object(tx, '_stage', return_value=nullcontext(publish)), \
+                mock.patch.object(tx, '_iptables', side_effect=apply), \
+                mock.patch.object(tx, '_confirm', side_effect=lambda: confirm(channel)):
+            try:
+                return tx._transaction(argv[6:])
+            except ValueError:
+                return tx.FAILED
 
     def expect(self, state, verb='info', *, known=True):
         args = ARGS if verb == 'info' else [*ARGS, *SCOPE]
@@ -205,6 +235,15 @@ class Firewall(TestCase):
                     self.expect('conflict', verb)
         self.assertTrue(all(argv[0] == '/usr/bin/ip' for argv in self.commands))
 
+    def test_outside_output_rule_blocks_both_edits_before_authorization(self):
+        for verb, self.rules in [('allow', ''), ('remove', OWN)]:
+            manual = '-A ufw-user-output -p tcp --dport 43210 -j DROP\n'
+            def read(fd, name, **kw):
+                return self.read(fd, name, **kw).replace('COMMIT\n', manual + 'COMMIT\n')
+            with mock.patch('reactor.ufw_transaction._read', side_effect=read):
+                self.expect('conflict', verb)
+        self.assertFalse(self.effects or self.writes)
+
     def test_no_probe_or_output_for_unapproved_target(self):
         for doc, changes in ((self.status, dict(accessProfile='local')), (self.status, dict(generation='stale')),
                             (self.net, dict(active=False)), (self.net, dict(active=1)), (self.net, dict(mode='proxy')),
@@ -238,20 +277,28 @@ class Firewall(TestCase):
     def test_disabled_unreadable_or_unsupported_ufw(self):
         for self.conf in ('', 'ENABLED=no', '# ENABLED=yes', 'ENABLED=yes\nENABLED=no', 'ENABLED=yes\nenabled=no'):
             self.expect('unavailable', known=False)
-        with mock.patch('reactor.firewall._read', side_effect=PermissionError('SECRET')):
+        with mock.patch('reactor.ufw_transaction._read', side_effect=PermissionError('SECRET')):
             self.expect('unavailable', known=False)
-        with mock.patch('reactor.firewall._read', side_effect=['ENABLED=yes', '# SECRET']):
+        with mock.patch('reactor.ufw_transaction._read', side_effect=['ENABLED=yes', '# SECRET']):
             self.expect('unavailable', known=False)
 
     def test_exact_explicit_edit_and_independent_readback(self):
+        from reactor import firewall
+
         self.rules = ''
         for verb, state in [('allow', 'configured'), ('remove', 'missing')]:
             self.effects.clear()
             self.sent.clear()
             self.expect(state, verb)
-            command = ['/usr/bin/ufw'] + (['delete'] if verb == 'remove' else []) + [
-                'allow', 'in', 'on', DEV, 'proto', 'tcp', 'from', NET, 'to', IP, 'port', '19482', 'comment', TAG]
             (expect, registration), (run, params) = self.effects
+            command = run[2:]
+            self.assertEqual(command[:4], ['/usr/bin/python3', '-IBS', '-c', firewall._BOOTSTRAP])
+            self.assertRegex(command[4], '^[0-9a-f]{64}$')
+            self.assertEqual(command[5:], ['7', 'ZeroTier', 'UFW', 'delete' if verb == 'remove' else 'allow',
+                                           DEV, NET, IP, '19482'])
+            self.assertEqual(params['input'], firewall._payload())
+            self.assertNotIn('stdin', params)
+            self.assertEqual(registration['stdin'], subprocess.DEVNULL)
             self.assertEqual(expect[:-1], ['/usr/bin/omarchy-shell', 'omarchy.polkit', 'expect', ' '.join(command)])
             self.assertFalse(any(s in expect[-1] for s in (IP, DEV, NET, 'SECRET')))
             self.assertEqual(run, ['/usr/bin/pkexec', '--disable-internal-agent', *command])
@@ -260,17 +307,18 @@ class Firewall(TestCase):
             self.assertEqual(registration['env'], dict(fixed, OMARCHY_PATH='/usr/share/omarchy',
                                                       WAYLAND_DISPLAY='wayland-test'))
             self.assertEqual(registration['stdout'], subprocess.PIPE)
-            self.assertEqual(params['stdout'], subprocess.DEVNULL)
+            self.assertGreater(params['stdout'], 2)
             for options in (registration, params):
-                for stream in ('stdin', 'stderr'):
-                    self.assertEqual(options[stream], subprocess.DEVNULL)
+                self.assertEqual(options['stderr'], subprocess.DEVNULL)
                 self.assertFalse(options.get('shell'))
                 self.assertNotIn('PRIVATE_ENV', options['env'])
                 self.assertEqual(options['cwd'], '/')
-            self.assertGreaterEqual(sum(method == 'POST' for method, *_ in self.sent), 3)
+            self.assertEqual(sum(method == 'POST' for method, *_ in self.sent), 4)
             self.effects.clear()
             self.expect(state, verb)
             self.assertFalse(self.effects)
+
+        self.assertEqual(self.writes, ['allow', 'delete'])
 
     def test_cancellation_or_failure_does_not_claim_success(self):
         self.rules = ''
@@ -280,6 +328,8 @@ class Firewall(TestCase):
         self.expect('failed', 'allow')
         self.rules = OWN
         self.expect('failed', 'remove')
+
+        self.assertFalse(self.writes)
 
     def test_expect_requires_success_and_exact_ipc_ack_before_pkexec(self):
         for code, output in ((0, b''), (0, b'OMARCHY_PATH is not set\n'), (0, b'OK'),
@@ -300,18 +350,77 @@ class Firewall(TestCase):
         self.expect('failed', 'allow', known=False)
         self.assertEqual(len(self.effects), 2)
 
+    def test_admin_replacement_during_polkit_is_untouched(self):
+        for verb, replacement in [('allow', OWN.replace(TAG.encode().hex(), '4142')),
+                                  ('remove', OWN.replace('ACCEPT', 'DROP')),
+                                  ('remove', OWN.replace(TAG.encode().hex(), '4142'))]:
+            with self.subTest(verb=verb, replacement=replacement):
+                self.rules = '' if verb == 'allow' else OWN
+                self.effects.clear()
+                self.writes.clear()
+                self.on_write = lambda: setattr(self, 'rules', replacement)
+                _, out, _ = cli('firewall-' + verb, *ARGS, *SCOPE)
+                self.assertEqual(len(self.effects), 2)
+                self.assertFalse(self.writes)
+                self.assertEqual(self.rules, replacement)
+                self.assertEqual(json.loads(out)['state'], 'conflict')
+
+    def test_wrong_device_for_an_otherwise_unique_address(self):
+        self.device['addr_info'] = []
+        self.addresses.append(dict(self.device, ifname='eth0', ifindex=8, addr_info=[self.addr]))
+        self.expect('unavailable', 'remove', known=False)
+        self.assertFalse(self.effects)
+
+    def test_after_polkit_stale_generation_or_listener_never_writes(self):
+        for verb, original in [('allow', ''), ('remove', OWN)]:
+            for doc, change in ((self.status, dict(generation='fedcba9876543210')),
+                                (self.net, dict(active=False)), (self.net, dict(bindings=[])),
+                                (self.inventory, dict(interfaces=[]))):
+                with self.subTest(verb=verb, change=change), mock.patch.dict(doc):
+                    self.rules = original
+                    def change_status(document: dict = doc, updates: dict = change):
+                        document.update(updates)
+                    self.on_write = change_status
+                    self.expect('failed', verb, known=False)
+                    self.assertFalse(self.writes)
+                    self.assertEqual(self.rules, original)
+
+    def test_non_vpn_device_during_polkit_never_writes(self):
+        self.link = dict(ifname=DEV, ifindex=7, linkinfo=dict(info_kind='dummy'))
+        self.expect('failed', 'remove')
+        self.assertEqual(self.rules, OWN)
+        self.assertEqual(len(self.effects), 2)
+
     def test_post_edit_change_does_not_claim_success_or_retry(self):
-        self.on_write = lambda: self.device.update(ifindex=19)
+        self.after_write = lambda: self.device.update(ifindex=19)
         self.expect('failed', 'remove', known=False)
         self.assertEqual(self.rules, '')
+        self.assertEqual(len(self.effects), 2)
+
+    def test_changed_ifindex_during_polkit_never_writes(self):
+        self.on_write = lambda: self.device.update(ifindex=19)
+        self.expect('failed', 'remove', known=False)
+        self.assertEqual(self.rules, OWN)  # link changed while Polkit was open
         self.assertEqual(len(self.effects), 2)
 
     def test_edited_or_replaced_unrelated_rule_is_not_success(self):
         other = OWN.replace(DEV, 'ztsecond').replace('10.77.', '10.88.')
         self.rules = other
         self.on_write = lambda: setattr(self, 'rules', '')
-        self.expect('failed', 'allow')
+        self.expect('conflict', 'allow')
         self.assertEqual(len(self.effects), 2)
+
+    def test_failed_or_missing_privileged_boundary_has_no_direct_fallback(self):
+        for error in (FileNotFoundError('SECRET'), subprocess.TimeoutExpired('SECRET', 120)):
+            self.effects.clear()
+            self.on_write = mock.Mock(side_effect=error)
+            self.expect('failed', 'remove')
+            self.assertEqual(self.rules, OWN)
+            self.assertEqual([args[0] for args, _ in self.effects], ['/usr/bin/omarchy-shell', '/usr/bin/pkexec'])
+        self.effects.clear()
+        with mock.patch('reactor.firewall._payload', side_effect=ValueError('SECRET')):
+            self.expect('failed', 'remove', known=False)
+        self.assertFalse(self.effects)
 
     def test_no_edit_when_another_client_holds_lock(self):
         with mock.patch('reactor.firewall._locked', side_effect=BlockingIOError('SECRET')):
@@ -358,6 +467,7 @@ def _client():
         assert argv[0] == '/usr/bin/pkexec'
         (root / 'worker').write_text(str(os.getpid()))
         pause('pkexec')
+        firewall.ufw._confirm(kwargs['stdout'])
         edited = True
         return subprocess.CompletedProcess(argv, 0)
 
@@ -368,12 +478,15 @@ def _client():
                 raise AssertionError('lost lock descriptor')
             (root / 'readback-done').touch()
         before, after = ('missing', 'configured') if verb == 'allow' else ('configured', 'missing')
-        return (after if edited else before), ()
+        state = after if edited else before
+        text = PREFIX + (OWN if state == 'configured' else '') + '### END RULES ###\nCOMMIT\n'
+        return firewall.ufw.Snapshot(state, (), 'a' * 64, text)
 
     os.dup(1)  # Extra panel pipe: the worker must not keep stdout alive through it.
     with mock.patch.object(firewall, '_locked', lambda: _test_lock(root)), \
             mock.patch.object(firewall, '_resolve', return_value=rule), \
             mock.patch.object(firewall, '_saved', saved), mock.patch('subprocess.run', run), \
+            mock.patch.object(firewall.ufw, '_program'), \
             mock.patch('os.getuid', return_value=1001), mock.patch('os.geteuid', return_value=1001):
         sys.argv = [CLI, 'firewall-' + verb, *ARGS, *SCOPE]
         runpy.run_path(CLI, run_name='__main__')
@@ -431,17 +544,17 @@ class TrustedFiles(TestCase):
                 mock.patch.object(os, 'stat') as latest:
             stream.return_value.__enter__.return_value.read.return_value = b'abc'
             current.return_value = latest.return_value = SimpleNamespace(**info)
-            self.assertEqual(firewall._read(45, 'user.rules'), 'abc')
+            self.assertEqual(firewall.ufw._read(45, 'user.rules'), 'abc')
             self.assertTrue(opened.call_args.args[1] & os.O_NOFOLLOW)
             self.assertEqual(opened.call_args.kwargs['dir_fd'], 45)
             for change in (dict(st_mode=0o120644), dict(st_mode=0o100664), dict(st_nlink=2), dict(st_uid=1000)):
                 current.return_value = SimpleNamespace(**(info | change))
                 with self.assertRaises(ValueError):
-                    firewall._read(45, 'user.rules')
+                    firewall.ufw._read(45, 'user.rules')
             current.return_value = SimpleNamespace(**info)
             latest.return_value = SimpleNamespace(**(info | dict(st_ino=4)))
             with self.assertRaises(ValueError):
-                firewall._read(45, 'user.rules')
+                firewall.ufw._read(45, 'user.rules')
 
     def test_lock_held_on_trusted_directory_until_exit(self):
         import os
