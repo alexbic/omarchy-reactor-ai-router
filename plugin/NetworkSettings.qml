@@ -11,93 +11,218 @@ ColumnLayout {
   id: settings
   required property var host
   readonly property var tr: host.tr
-  readonly property var net: host.snapshot && host.snapshot.network || ({active:false,bind:"",port:19482,suffix:""})
-  readonly property bool sharing: net.active
-  readonly property string binding: net.bind
-  readonly property string suffix: net.suffix
-  readonly property string clientIp: !sharing ? "127.0.0.1" : binding !== "0.0.0.0" ? binding :
-    entries.length ? entries[0].ip : ""
-  readonly property string currentIp: sharing ? binding : "127.0.0.1"
-  readonly property string nextIp: State.nextAddress(net)
-  readonly property string url: sharing ? networkUrl(binding) : host.endpoint
-  readonly property string copyId: sharing ? clientIp : "endpoint"
-  property var assigned: []
-  readonly property var entries: assigned.filter(e => e.wired === true)
-  property bool requested: false
-  readonly property bool external: sharing || requested
-  property bool manual: false
+  readonly property string generation: host.snapshot && host.snapshot.generation || ""
+  readonly property bool networkProfile: State.networkProfile(host.snapshot)
+  readonly property bool networkAvailable: networkProfile && host.connected && visible && host.opened
+  readonly property var net: networkProfile ? host.snapshot.network : null
+  readonly property string endpoint: State.endpoint(host.snapshot)
+  readonly property string mode: endpoint ? (net && net.mode || "local") : ""
+  // Follow the listener until the user explicitly browses another tab.
+  readonly property string currentTab: networkProfile ? (editor || mode || "local") : mode
+  readonly property bool sharing: networkProfile && !!net && net.active && !!endpoint
+  readonly property string suffix: sharing ? net.suffix : ""
+  readonly property var activeRows: State.activeVpns(net)
+  readonly property var choices: networkAvailable && currentTab === "vpn" ? State.availableVpns(entries,net) : []
+  readonly property string access: JSON.stringify([networkProfile,mode,endpoint,activeRows])
+  readonly property var selectedVpn: activeRows.find(row => row.url === pickedUrl) || activeRows[0] || null
+  readonly property string proxyAddress: networkAvailable && currentTab === "proxy" && mode === "proxy" ? endpoint : ""
+  readonly property string address: currentTab === "local" ? State.localEndpoint(host.snapshot) : currentTab === "vpn" ? (selectedVpn ? selectedVpn.url : "") : (proxy.text === proxyAddress ? proxyAddress : "")
+  readonly property bool canUseAddress: visible && host.opened && host.connected && !host.pending && State.activeEndpoint(host.snapshot,address)
+  readonly property bool tokenVisible: networkAvailable && details && sharing && currentTab === mode && !!address
+  readonly property bool firewallVisible: tokenVisible && currentTab === "vpn" && !!selectedVpn && State.ipv4(selectedVpn.ip)
+  readonly property var scan: discovery.item ? discovery.item.scanner : null
+  readonly property var readKey: monitor.item ? monitor.item.reader : null
+  readonly property var hideTimer: monitor.item ? monitor.item.timeout : null
+  property int secretEpoch: 0
+  property string editor: ""
+  property var entries: []
+  property string helper: "unavailable"
+  property var observed: null
+  property bool scanned: false
+  property int scanEpoch: 0
   property bool confirming: false
   property string secret: ""
   property bool revealing: false
-  signal curlRequested()
+  property string pickedUrl: ""
+  property bool details: false
+  signal curlRequested(string url)
   spacing: Style.space(6)
 
   function conceal() {
     revealing = false
     secret = ""
-    hideTimer.stop()
+    ++secretEpoch
+    if (hideTimer) hideTimer.stop()
+    if (readKey && readKey.running) readKey.running = false
     confirming = false
   }
-  function networkUrl(ip) {
-    return "http://" + ip + ":" + net.port + "/v1"
-  }
-  function updateAddress(ip) {
+  function resetControls(tab = "") {
+    details = false
+    pickedUrl = ""
+    ++scanEpoch
+    if (scan && scan.running) scan.running = false
+    entries = []
+    helper = "unavailable"
+    observed = null
+    scanned = false
+    proxy.clear()
     conceal()
-    manual = false
-    requested = !sharing && ip !== "127.0.0.1"
-    if (ip === "127.0.0.1") {
-      if (binding) host.request("network-off","")
-    } else if (!sharing || ip !== binding) host.request("network-on",ip)
+    editor = tab
+    if (proxyAddress) proxy.text = proxyAddress
   }
-  function resetControls() {
-    requested = false
-    manual = false
-    picker.close()
+  function showTab(tab) {
+    if (!networkAvailable || !["local","vpn","proxy"].includes(tab)) return
+    if (tab !== currentTab) resetControls(tab)
+    else editor = tab
+  }
+  function pickVpn(url) {
+    if (!networkAvailable || currentTab !== "vpn" || !activeRows.some(row => row.url === url)) return
+    pickedUrl = url
+  }
+  function useAddress(url, curl) {
+    if (!canUseAddress || url !== address) return
+    if (curl) curlRequested(url)
+    else host.copyValue("endpoint",url)
+  }
+  function useLocal() {
+    if (!networkAvailable || host.pending) return
+    showTab("local")
     conceal()
+    // Local status does not rule out an unreadable grant on disk.
+    host.request("network-off", "")
   }
-  onSharingChanged: {
-    requested = false
-    if (!sharing) resetControls()
-    else if (visible) scan.running = true
+  function openVpn() {
+    showTab("vpn")
   }
+  function refreshVpn() {
+    if (!networkAvailable || !scan || currentTab !== "vpn" || scan.running) return
+    scan.epoch = scanEpoch
+    scan.running = true
+  }
+  function applyScan(text, job = scan) {
+    if (!networkAvailable || !scan || currentTab !== "vpn" || job !== scan || scan.epoch !== scanEpoch) return
+    const info = State.networkInfo(text)
+    const rows = info ? info.interfaces : []
+    if (JSON.stringify(entries) !== JSON.stringify(rows)) entries = rows
+    helper = info ? info.helper : "unavailable"
+    observed = info ? info.observed : null
+    scanned = true
+  }
+  function useVpn(row) {
+    if (!networkAvailable || !row || host.pending || !scan || scan.running || currentTab !== "vpn" || !State.validNetwork(net) ||
+        !State.availableVpns(entries,net).some(e => e.name === row.name && e.ip === row.ip && e.kind === row.kind)) return
+    conceal()
+    host.request(net.mode === "proxy" ? "network-on" : "network-add", "vpn:" + row.name + ":" + row.ip)
+  }
+  function removeVpn(row) {
+    if (!networkAvailable || currentTab !== "vpn" || !row || host.pending || !State.activeVpns(net).some(e => e.name === row.name && e.ip === row.ip)) return
+    conceal()
+    host.request("network-remove", "vpn:" + row.name + ":" + row.ip)
+  }
+  function copyVpn(row) {
+    if (!networkAvailable || currentTab !== "vpn" || !row || host.pending || !State.activeVpns(net).some(e =>
+        e.name === row.name && e.ip === row.ip && e.url === row.url)) return
+    host.copyValue("endpoint",row.url)
+  }
+  function useProxy(url) {
+    if (!networkAvailable || host.pending || currentTab !== "proxy" || !State.proxyUrl(url)) return
+    conceal()
+    host.request("network-on", "proxy:" + url)
+  }
+  function openProxy() {
+    if (!networkAvailable || host.pending) return
+    showTab("proxy")
+    if (mode === "proxy") proxy.text = net.url
+    proxy.forceActiveFocus()
+    proxy.selectAll()
+  }
+  function toggleReveal() {
+    if (!tokenVisible || host.pending || !readKey || readKey.running) return
+    if (revealing) { conceal(); return }
+    confirming = false
+    revealing = true
+    hideTimer.restart()
+    readKey.epoch = ++secretEpoch
+    readKey.command = [Quickshell.env("HOME") + "/.local/bin/reactorctl","network-read","--generation",generation]
+    readKey.running = true
+  }
+  function copyToken() {
+    if (tokenVisible && !host.pending) host.request("network-copy","")
+  }
+  function rotateToken() {
+    if (!tokenVisible || host.pending) return
+    const confirmed = confirming
+    conceal()
+    if (confirmed) host.request("network-rotate","")
+    else confirming = true
+  }
+  onNetworkProfileChanged: resetControls()
+  onEditorChanged: if (!networkProfile && editor) resetControls()
+  onGenerationChanged: resetControls()
   onSuffixChanged: conceal()
-  onBindingChanged: {
+  onAccessChanged: {
     conceal()
-    if (visible && binding === "0.0.0.0") scan.running = true
+    if (!activeRows.some(row => row.url === pickedUrl)) pickedUrl = ""
   }
-  onVisibleChanged: {
-    if (!visible) resetControls()
-    else if (settings.sharing) scan.running = true
-  }
-  Connections {
-    target: settings.host
-    function onOpenedChanged() {
-      if (!settings.host.opened) settings.resetControls()
-      else if (settings.sharing) scan.running = true
-    }
-  }
-  Process {
-    id: scan
-    command: [Quickshell.env("HOME") + "/.local/bin/reactorctl","network-info"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: settings.assigned = State.interfaces(text,true)
-    }
-  }
-  Timer { id: hideTimer; interval: 15000; onTriggered: settings.conceal() }
-  Process {
-    id: readKey
-    stdout: SplitParser {
-      onRead: line => {
-        if (!settings.revealing || !settings.visible || !settings.sharing) return
-        settings.secret = State.networkSecret(line, settings.suffix)
-        if (!settings.secret) settings.host.failed = true
+  onModeChanged: details = false
+  onTokenVisibleChanged: if (!tokenVisible) conceal()
+  onProxyAddressChanged: proxy.text = proxyAddress
+  onNetworkAvailableChanged: if (!networkAvailable) resetControls()
+
+  // Destroy the scanner when leaving VPN. A late result cannot belong to a new tab.
+  Loader {
+    id: discovery
+    visible: false
+    active: settings.networkAvailable && settings.currentTab === "vpn"
+    onLoaded: Qt.callLater(settings.refreshVpn)
+    sourceComponent: Item {
+      property alias scanner: scanProcess
+      Timer {
+        running: settings.networkAvailable && settings.currentTab === "vpn"
+        interval: 3000
+        repeat: true
+        onTriggered: settings.refreshVpn()
+      }
+      Process {
+        id: scanProcess
+        property int epoch: -1
+        command: [Quickshell.env("HOME") + "/.local/bin/reactorctl","network-info"]
+        stdout: StdioCollector {
+          waitForEnd: true
+          onStreamFinished: settings.applyScan(text,scanProcess)
+        }
+        onExited: code => {
+          if (code !== 0) settings.applyScan("",scanProcess)
+        }
       }
     }
-    onExited: code => {
-      if (code !== 0 && settings.revealing) {
-        settings.conceal()
-        settings.host.failed = true
+  }
+  Loader {
+    id: monitor
+    visible: false
+    active: settings.tokenVisible
+    sourceComponent: Item {
+      property alias reader: keyProcess
+      property alias timeout: secretTimeout
+      Timer { id: secretTimeout; interval: 15000; onTriggered: settings.conceal() }
+      Process {
+        id: keyProcess
+        property int epoch: -1
+        readonly property bool current: settings.tokenVisible && settings.revealing &&
+          settings.readKey === keyProcess && settings.secretEpoch === epoch
+        stdout: SplitParser {
+          onRead: line => {
+            if (!keyProcess.current) return
+            settings.secret = State.networkSecret(line, settings.suffix)
+            if (!settings.secret) settings.host.failed = true
+          }
+        }
+        onExited: code => {
+          if (code !== 0 && keyProcess.current) {
+            settings.conceal()
+            settings.host.failed = true
+          }
+        }
       }
     }
   }
@@ -113,100 +238,197 @@ ColumnLayout {
   component Action: ReactorButton {
     enabled: !settings.host.pending
   }
+  FontMetrics {
+    id: actionMetrics
+    font.family: Style.font.family
+    font.pixelSize: Style.font.caption
+    readonly property real labelWidth: Math.max(advanceWidth(settings.tr.t("accessCopy")),
+      advanceWidth(settings.tr.t("copied")),advanceWidth(settings.tr.t("accessCurl")))
+  }
+  component AddressAction: Action {
+    enabled: settings.canUseAddress
+    Layout.preferredWidth: Math.ceil(actionMetrics.labelWidth + 2 * horizontalPadding + Style.space(4))
+    Layout.preferredHeight: curlButton.implicitHeight
+  }
+  readonly property string vpnHint: !scanned ? "…" : tr.t(activeRows.length >= 16 ? "networkLimit" : choices.length ? "networkChoose" : "networkEmpty")
   RowLayout {
     Layout.fillWidth: true
+    Layout.minimumWidth: 0
     spacing: Style.space(6)
-    Action {
-      visible: !!settings.host.snapshot && !!settings.host.snapshot.network
-      text: settings.external ? "󰖟" : "󰌢"
-      fontSize: Style.font.body
-      selected: settings.external
-      tooltipText: settings.external ? settings.tr.t("networkActive") :
-                   settings.nextIp === "0.0.0.0" ? settings.tr.t("networkWarning") :
-                   settings.tr.t("networkTitle").arg(settings.nextIp)
-      Accessible.name: tooltipText
-      onClicked: {
-        if (!settings.external) scan.running = true
-        settings.updateAddress(settings.external ? "127.0.0.1" : settings.nextIp)
-      }
-    }
-    Action {
-      visible: !settings.external
+    Rectangle {
+      visible: settings.currentTab !== "proxy"
       Layout.fillWidth: true
       Layout.minimumWidth: 0
-      leftAlign: true
-      fontSize: Style.font.body
-      text: settings.host.copied === "endpoint" ? settings.tr.t("copied") : settings.host.endpoint
-      tooltipText: settings.tr.t("copyEndpoint")
-      onClicked: settings.host.copyValue("endpoint")
-    }
-    Dropdown {
-      id: picker
-      Layout.fillWidth: true
-      Layout.minimumWidth: 0
-      visible: settings.external && !settings.manual
-      enabled: !settings.host.pending
-      readonly property string displayed: !settings.sharing ? settings.tr.t("selectIp") : popupOpen ? settings.currentIp :
-        settings.copyId && settings.host.copied === settings.copyId ? settings.tr.t("copied") : settings.url
-      value: displayed
-      options: [{value:"0.0.0.0",label:settings.networkUrl("0.0.0.0") + "  ·  " + settings.tr.t("allInterfaces")}]
-               .concat(settings.entries.map(e => ({value:e.ip,label:settings.networkUrl(e.ip) + "  ·  " + e.name})),
-                       [{value:"manual",label:settings.tr.t("manualIp")}])
-      onPopupOpenChanged: if (popupOpen) {
-        settings.conceal()
-        scan.running = true
-      }
-      onChanged: ip => {
-        // The shared dropdown assigns value before emitting changed.
-        value = Qt.binding(() => picker.displayed)
-        if (ip !== "manual") { settings.updateAddress(ip); return }
-        settings.manual = true
-        address.text = settings.sharing ? settings.binding : settings.nextIp
-        Qt.callLater(() => { address.forceActiveFocus(); address.selectAll() })
-      }
-      MouseArea {
+      implicitHeight: Math.max(curlButton.implicitHeight,urlText.implicitHeight)
+      color: Qt.alpha(Commons.Color.popups.text,0.06)
+      radius: Style.cornerRadius
+      Caption {
+        id: urlText
+        objectName: "accessUrl"
         anchors.fill: parent
-        anchors.rightMargin: Style.spacing.controlHeight
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: {
-          if (!settings.sharing || !settings.clientIp) picker.open()
-          else settings.host.copyNetwork(settings.clientIp)
-        }
-        PanelToolTip {
-          visible: settings.sharing && parent.containsMouse && !picker.popupOpen
-          text: !settings.clientIp ? settings.tr.t("noAddress") : settings.tr.t("copyEndpoint") +
-                (settings.binding === "0.0.0.0" ? "  ·  " + settings.networkUrl(settings.clientIp) : "")
-        }
+        leftPadding: Style.space(8)
+        rightPadding: leftPadding
+        topPadding: Style.space(3)
+        bottomPadding: topPadding
+        verticalAlignment: Text.AlignVCenter
+        text: settings.address || (settings.currentTab === "vpn" ? settings.vpnHint : "—")
+        font.pixelSize: Style.font.body
+        wrapMode: Text.WrapAnywhere
       }
     }
     TextField {
-      id: address
+      id: proxy
+      objectName: "accessProxyUrl"
+      visible: settings.currentTab === "proxy"
       Layout.fillWidth: true
       Layout.minimumWidth: 0
-      visible: settings.external && settings.manual
-      maximumLength: 15
-      placeholderText: settings.tr.t("manualIp")
-      readonly property bool valid: State.ipv4(text) &&
-        (text === "0.0.0.0" || settings.assigned.some(e => e.ip === text))
-      foreground: valid ? Commons.Color.popups.text : Commons.Color.warning
-      onAccepted: if (valid && !settings.host.pending) settings.updateAddress(text)
-      Keys.onEscapePressed: settings.manual = false
-      onActiveFocusChanged: if (!activeFocus) settings.manual = false
-      PanelToolTip {
-        visible: address.activeFocus
-        text: settings.tr.t(address.valid ? "applyIp" : "invalidIp")
-      }
+      maximumLength: 272
+      placeholderText: "https://api.example.org/v1"
+      readonly property bool valid: State.proxyUrl(text)
+      foreground: valid || !text ? Commons.Color.popups.text : Commons.Color.warning
+      Keys.onEscapePressed: text = settings.proxyAddress
     }
-    Action {
-      text: "cURL"
-      enabled: true
+    AddressAction {
+      objectName: "accessCopy"
+      text: settings.tr.t(settings.address && settings.host.copied === settings.address ? "copied" : "accessCopy")
+      tooltipText: settings.tr.t("copyEndpoint")
+      onClicked: settings.useAddress(settings.address,false)
+    }
+    AddressAction {
+      id: curlButton
+      objectName: "accessCurl"
+      text: settings.tr.t("accessCurl")
       tooltipText: settings.tr.t("curlTitle")
-      onClicked: settings.curlRequested()
+      onClicked: settings.useAddress(settings.address,true)
     }
   }
   RowLayout {
-    visible: settings.sharing
+    visible: settings.networkProfile
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+    spacing: Style.space(6)
+    Caption {
+      objectName: "accessActive"
+      Layout.fillWidth: !vpnPicker.visible
+      text: settings.mode ? settings.tr.t("accessActive").arg(settings.tr.t(settings.mode === "vpn" ? "tabVpn" :
+            settings.mode === "proxy" ? "tabProxy" : "tabLocal")) : settings.tr.t("notListening")
+      color: settings.mode ? Commons.Color.accent : Commons.Color.warning
+      font.bold: true
+    }
+    Dropdown {
+      id: vpnPicker
+      objectName: "accessVpnPick"
+      visible: settings.currentTab === "vpn" && settings.activeRows.length > 1
+      Layout.fillWidth: true
+      Layout.minimumWidth: 0
+      label: settings.tr.t("accessVpnPick")
+      options: settings.activeRows.map(row => ({value:row.url,label:row.name + " · " + row.ip}))
+      value: settings.selectedVpn ? settings.selectedVpn.url : ""
+      onChanged: url => {
+        settings.pickVpn(url)
+        vpnPicker.value = Qt.binding(() => settings.selectedVpn ? settings.selectedVpn.url : "")
+      }
+    }
+    Action {
+      objectName: "accessDisable"
+      visible: settings.networkProfile && settings.currentTab === "local"
+      text: settings.tr.t("accessDisable")
+      onClicked: settings.useLocal()
+    }
+    Action {
+      objectName: "accessProxyApply"
+      visible: settings.currentTab === "proxy"
+      enabled: settings.networkAvailable && !settings.host.pending && proxy.valid && proxy.text !== settings.proxyAddress
+      text: settings.tr.t("accessProxyApply")
+      onClicked: settings.useProxy(proxy.text)
+    }
+    Action {
+      objectName: "accessDetails"
+      visible: settings.currentTab !== "local"
+      text: settings.tr.t("accessDetails")
+      selected: settings.details
+      onClicked: settings.details = !settings.details
+    }
+  }
+  Caption {
+    visible: settings.details && settings.currentTab === "proxy" && !!settings.net
+    text: settings.net ? settings.tr.t("proxyHint").arg(settings.net.port) : ""
+  }
+  RowLayout {
+    visible: settings.details && settings.currentTab === "vpn" && !!settings.selectedVpn
+    Layout.fillWidth: true
+    Caption {
+      text: settings.selectedVpn ? settings.selectedVpn.name + "  ·  " + settings.selectedVpn.kind : ""
+      font.bold: true
+    }
+    Action {
+      objectName: "accessVpnRemove"
+      text: settings.tr.t("networkRemove")
+      onClicked: settings.removeVpn(settings.selectedVpn)
+    }
+  }
+  Loader {
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+    active: settings.firewallVisible
+    visible: active
+    sourceComponent: FirewallSettings {
+      host: settings.host
+      row: settings.selectedVpn
+    }
+  }
+  Caption {
+    visible: settings.details && settings.currentTab === "vpn" && !!settings.selectedVpn
+    text: settings.vpnHint
+  }
+  Item {
+    id: vpnList
+    visible: settings.choices.length > 0 && (settings.details || !settings.selectedVpn)
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+    Layout.preferredHeight: Math.min(vpnFlick.contentHeight,Style.space(132))
+    Flickable {
+      id: vpnFlick
+      anchors.fill: parent
+      contentHeight: items.implicitHeight
+      boundsBehavior: Flickable.StopAtBounds
+      clip: true
+      ColumnLayout {
+        id: items
+        x: vpnFlick.contentHeight > vpnFlick.height ? Style.space(14) : 0
+        width: Math.max(0,vpnFlick.width - x)
+        spacing: Style.space(4)
+        Repeater {
+          model: vpnList.visible ? settings.choices : []
+          delegate: RowLayout {
+            id: vpnRow
+            required property var modelData
+            Layout.fillWidth: true
+            spacing: Style.space(6)
+            Caption {
+              text: vpnRow.modelData.name + "  ·  " + vpnRow.modelData.kind + "  ·  " + vpnRow.modelData.ip
+              wrapMode: Text.WrapAnywhere
+            }
+            Action {
+              enabled: !settings.host.pending && !!settings.scan && !settings.scan.running
+              text: settings.tr.t(settings.mode === "proxy" ? "networkReplace" : "networkAdd")
+              onClicked: settings.useVpn(vpnRow.modelData)
+            }
+          }
+        }
+      }
+    }
+    LeftScrollBar { parent: vpnList; list: vpnFlick }
+  }
+  Caption {
+    visible: settings.details && settings.currentTab === "vpn" && settings.scanned
+    text: settings.tr.t("networkDiscovery").arg(settings.tr.t(settings.helper === "ready" ? "helper_ready" :
+          settings.helper === "absent" ? "helper_absent" : "helper_unavailable"))
+          .arg(settings.observed === null ? "—" : settings.observed)
+    opacity: 0.8
+  }
+  RowLayout {
+    visible: settings.tokenVisible
     Layout.fillWidth: true
     spacing: Style.space(6)
     Rectangle {
@@ -228,44 +450,27 @@ ColumnLayout {
     }
     Action {
       id: eye
-      enabled: !readKey.running && !settings.host.pending
+      enabled: !!settings.readKey && !settings.readKey.running && !settings.host.pending
       text: settings.revealing ? "󰈉" : "󰈈"
       fontSize: Style.font.body
       selected: settings.revealing
       tooltipText: settings.tr.t(settings.revealing ? "hideToken" : "showToken")
       Accessible.name: tooltipText
-      onClicked: {
-        if (settings.revealing) { settings.conceal(); return }
-        settings.confirming = false
-        settings.revealing = true
-        hideTimer.restart()
-        readKey.command = [Quickshell.env("HOME") + "/.local/bin/reactorctl","network-read",
-                           "--generation",settings.host.snapshot.generation]
-        readKey.running = true
-      }
+      onClicked: settings.toggleReveal()
     }
     Action {
       text: settings.tr.t(settings.host.copied === "network" ? "copied" : "copyNetworkKey")
-      onClicked: settings.host.request("network-copy","")
+      onClicked: settings.copyToken()
     }
     Action {
       text: settings.tr.t(settings.confirming ? "confirmRotate" : "rotateKey")
-      onClicked: {
-        const confirmed = settings.confirming
-        settings.conceal()
-        if (confirmed) settings.host.request("network-rotate","")
-        else settings.confirming = true
-      }
+      onClicked: settings.rotateToken()
     }
   }
   RowLayout {
-    visible: settings.sharing && settings.confirming
+    visible: settings.tokenVisible && settings.confirming
     Layout.fillWidth: true
     Caption { text: settings.tr.t("rotateHint") }
     Action { text: settings.tr.t("cancel"); onClicked: settings.confirming = false }
-  }
-  Caption {
-    visible: !settings.sharing && (!!settings.binding || (settings.requested && !settings.host.pending))
-    text: settings.tr.t("notListening")
   }
 }

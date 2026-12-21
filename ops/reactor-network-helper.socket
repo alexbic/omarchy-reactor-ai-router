@@ -1,0 +1,16 @@
+[Unit]
+Description=Reactor read-only VPN observation socket
+Wants=reactor-zt-status.socket
+After=reactor-zt-status.socket
+
+[Socket]
+ListenStream=/run/reactor-network-helper.sock
+Accept=no
+SocketMode=0600
+SocketUser=root
+SocketGroup=root
+RemoveOnStop=yes
+Backlog=16
+
+[Install]
+WantedBy=sockets.target

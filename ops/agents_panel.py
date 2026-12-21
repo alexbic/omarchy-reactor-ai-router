@@ -180,17 +180,9 @@ def install(directory, files):
 
 
 def ensure_agents():
-    def available():
-        return all((STOCK/name).is_file() for name in ('manifest.json', 'Panel.qml'))
-    if available():
-        return
-    if PLUGINS.resolve() != Path('/usr/share/omarchy/shell/plugins'):
-        raise SystemExit('Missing Agents in custom OMARCHY_PATH')
-    # Agents ships in omarchy itself. A damaged install needs a reinstall,
-    # so do not use --needed. Let pacman present the transaction to the user.
-    subprocess.run(['sudo', 'pacman', '-S', 'omarchy'], check=True)
-    if not available():
-        raise SystemExit('This Omarchy release does not provide Agents')
+    for name in ('manifest.json', 'Panel.qml'):
+        if not (STOCK/name).is_file():
+            raise SystemExit(f'Missing Agents file: {STOCK/name}. Restore Omarchy separately and retry.')
 
 
 def fingerprint(directory):
@@ -338,8 +330,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['check','install'])
     action = parser.parse_args().action
-    if action == 'install':
-        ensure_agents()
+    ensure_agents()
     files = changes()
     with tempfile.TemporaryDirectory() as work:
         if SETTINGS.parent == REACTOR:

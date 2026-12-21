@@ -1,0 +1,14 @@
+[Unit]
+Description=Reactor private ZeroTier status socket
+PartOf=reactor-network-helper.socket
+ConditionFileIsExecutable=/usr/bin/zerotier-cli
+
+[Socket]
+ListenStream=/run/reactor-zt-status.sock
+Accept=yes
+SocketMode=0600
+SocketUser=root
+SocketGroup=root
+RemoveOnStop=yes
+MaxConnections=2
+Backlog=2

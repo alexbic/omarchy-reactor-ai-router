@@ -1,4 +1,7 @@
-"""Run in a fresh network namespace with only lo and 192.0.2.1/32 assigned."""
+"""Only in a fresh network namespace with lo up and 192.0.2.1/32 on lo.
+
+Tests the authenticated reverse-proxy backend, not a TLS terminator or VPN peer.
+"""
 import subprocess
 import asyncio
 import json
@@ -7,16 +10,33 @@ from pathlib import Path
 from unittest.mock import patch, AsyncMock
 
 from aiohttp import web, ClientSession
-from reactor import app, native, network
+from reactor import access, app, native, network
+from reactor.routing import Rejected
+
+
+async def closed(ip):
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(ip, 19482), 2)
+    except ConnectionRefusedError:
+        return
+    writer.close()
+    await writer.wait_closed()
+    raise AssertionError('unexpected network listener')
+
 
 async def main():
-    assert [d['ifname'] for d in json.loads(subprocess.check_output(['ip','-j','link','show']))]==['lo']
-    assert '192.0.2.1' in {i['ip'] for i in network.interfaces()}
-    with tempfile.TemporaryDirectory() as tmp:
+    links = json.loads(subprocess.check_output(['ip', '-j', 'addr']))
+    if (not __debug__ or len(links) != 1 or links[0]['ifname'] != 'lo'
+            or 'LOOPBACK' not in links[0]['flags'] or 'UP' not in links[0]['flags']
+            or ('192.0.2.1', 32) not in {(a['local'], a['prefixlen']) for a in links[0]['addr_info']}):
+        raise SystemExit('Requires a fresh loopback-only test network namespace')
+    assert network.interfaces() == []
+    with tempfile.TemporaryDirectory() as tmp, patch.object(app, 'gpus', return_value=[]):
         private=Path(tmp)
+        access.write_profile(private, 'network')
         for name,char in [('api','a'),('pair','b')]:
             native.atomic(private/(name+'.key'),char*40)
-        with patch.object(app,'PRIVATE',private):
+        with patch.object(app,'PRIVATE',private), patch.object(native, 'topology', return_value=[]):
             r=app.Reactor({})
         r.pool.available=lambda:{'example':dict(id='example',role='cpu',ctx=8192,description='local',rank=1)}
         r.pool.can_load=lambda *a:True
@@ -36,7 +56,7 @@ async def main():
                 def headers(token):
                     return {'Authorization':'Bearer '+token}
                 net=r.network
-                base='http://192.0.2.1:19482'
+                base='http://127.0.0.1:19482'
                 url=base+'/v1/models'
                 home='http://127.0.0.1:19480'
                 body=dict(model='auto',messages=[dict(role='user',content='test')])
@@ -57,13 +77,24 @@ async def main():
                         async with session.get(home+'/v1/models',headers=blocked) as res:
                             assert res.status==401,res.status
                 await check_local()
-                for bind in ('0.0.0.0','192.0.2.1','0.0.0.0'):
-                    await net.change('network-on',bind)
-                    assert net.status()['active'] and net.status()['bind']==bind
+                for value in ('0.0.0.0', '192.0.2.1', 'vpn:lo:192.0.2.1', 'proxy:http://api.example/v1'):
+                    try:
+                        await net.change('network-on', value)
+                    except Rejected:
+                        assert not net.status()['active']
+                    else:
+                        raise AssertionError('unsafe target accepted')
+                await closed('192.0.2.1')
+                await closed('127.0.0.1')
+                for endpoint in ('https://api.example/v1', 'https://[2001:db8::1]:9443/v1'):
+                    await net.change('network-on', 'proxy:' + endpoint)
+                    assert net.status()['active'] and net.status()['bind'] == '127.0.0.1'
+                    assert net.status()['mode'] == 'proxy' and net.status()['url'] == endpoint
+                    await closed('192.0.2.1')
                     await check_local()
-                    for target in ([url,'http://127.0.0.1:19482/v1/models'] if bind=='0.0.0.0' else [url]):
-                        async with session.get(target) as res:
-                            assert res.status==401,res.status
+                    for extra in ({}, {'Host': 'localhost:19480'}, {'X-Forwarded-For': '127.0.0.1'}):
+                        async with session.get(url, headers=extra) as res:
+                            assert res.status == 401, res.status
                     calls=r.jev.pick.await_count
                     async with session.post(base+'/v1/chat/completions',json=body) as res:
                         assert res.status==401
@@ -99,17 +130,12 @@ async def main():
                         assert res.status==200
                 await net.change('network-off','')
                 await check_local()
-                try:
-                    reader,writer=await asyncio.open_connection('192.0.2.1',19482)
-                except ConnectionRefusedError:
-                    pass
-                else:
-                    writer.close()
-                    raise AssertionError('port still listening')
+                await closed('127.0.0.1')
+                await closed('192.0.2.1')
         finally:
             await r.network.stop()
             await runner.cleanup()
-    print('Isolated API: loopback, wildcard, selected IP, authentication, shared AUTO selector, local executors, rotation and close OK')
+    print('Isolated API: loopback, reverse-proxy backend, unsafe target rejection, authentication, shared AUTO selector, local executors, rotation and close OK')
 
 if __name__=='__main__':
     asyncio.run(main())

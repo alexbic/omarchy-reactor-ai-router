@@ -15,10 +15,16 @@ FocusScope {
   readonly property var activeRequest: s && s.active.length ? s.active[0] : null
   readonly property var t: host.tr
   readonly property color ink: Commons.Color.popups.text
-  readonly property real actionWidth: Style.space(94)
+  readonly property bool compactColumns: width < Style.space(580)
+  readonly property real actionWidth: Style.space(compactColumns ? 34 : 94)
+  readonly property real featureWidth: Style.space(compactColumns ? 22 : 26)
+  readonly property real cardPadding: Style.space(12)
+  readonly property real cardGap: Style.space(8)
   readonly property color accent: Commons.Color.accent
   readonly property real footerSpace: footer.visible ? footer.implicitHeight + Style.space(10) : 0
   implicitHeight: Math.min(stack.implicitHeight + footerSpace,availableHeight)
+  property string curlTab: ""
+  property var curlVpn: null
   property var filters: []
   function resetFilters() {
     filters = []
@@ -28,6 +34,10 @@ FocusScope {
     // Facets include the query and all other active filters.
     return State.filterModels(models.entries,search.text,filters.filter(k => k !== key))
                 .filter(m => State.has(m,key)).length
+  }
+  // Shared shell tooltips may auto-detect rich text.
+  function plainTip(value) {
+    return value.replace(/</g,"‹").replace(/>/g,"›")
   }
   function featureHint(row) {
     const keys = State.features().filter(k => State.has(row,k))
@@ -62,11 +72,23 @@ FocusScope {
     host.section = name
     page.contentY = 0
   }
+  function curlVpnCurrent() {
+    const saved = curlVpn
+    return saved && State.networkProfile(s) && s.generation === saved.generation &&
+      State.activeVpns(s.network).some(row => row.url === saved.url && row.name === saved.name &&
+        row.ip === saved.ip && row.kind === saved.kind)
+  }
   function goBack() {
     if (!s || mainScreen) { host.dismiss(); return }
     if (host.editing) {
       if (editor.submitting) return
       host.editing = false
+    } else if (host.section === "curl") {
+      section("")
+      if (network.networkProfile && curlTab) network.showTab(curlTab)
+      if (curlVpnCurrent()) network.pickVpn(curlVpn.url)
+      curlVpn = null
+      curlTab = ""
     } else if (host.section === "auto" && autoPage.jevOpen) {
       autoPage.showJev(false)
     } else if (host.section !== "sources" || !sources.goBack()) {
@@ -98,8 +120,8 @@ FocusScope {
     readonly property bool header: !entry
     readonly property bool chosen: header && view.filters.includes(feature)
     readonly property int count: header ? view.featureCount(feature) : 0
-    Layout.minimumWidth: Style.space(26)
-    Layout.maximumWidth: Style.space(26)
+    Layout.minimumWidth: view.featureWidth
+    Layout.maximumWidth: view.featureWidth
     implicitHeight: content.implicitHeight + (header ? Style.space(9) : 0)
     Loader {
       active: slot.header
@@ -154,6 +176,7 @@ FocusScope {
   component ModelColumns: RowLayout {
     id: columns
     property var row: null
+    property alias nameArea: nameLabel
     readonly property bool isDefault: !!row && !!view.s && view.s.mode === row.id
     spacing: 0
     FeatureCell { feature: "warm"; entry: columns.row }
@@ -164,14 +187,15 @@ FocusScope {
       font.bold: true
     }
     Label {
+      id: nameLabel
       Layout.fillWidth: true
       Layout.minimumWidth: 0
       Layout.leftMargin: Style.space(4)
-      text: columns.row ? (columns.row.id === "auto" ?
-          "AUTO  ·  " + columns.row.count + " / " + columns.row.total : columns.row.displayName || columns.row.id) : view.t.t("modelColumn").arg(models.count)
+      text: !columns.row ? "" : columns.row.id === "auto" ?
+          "AUTO  ·  " + columns.row.count + " / " + columns.row.total : columns.row.displayName || columns.row.id
       font.pixelSize: Style.font.caption
       elide: Text.ElideMiddle
-      font.bold: !columns.row || columns.row.id === "auto"
+      font.bold: !!columns.row && columns.row.id === "auto"
       color: columns.isDefault ? view.accent : view.ink
     }
     Repeater {
@@ -195,6 +219,22 @@ FocusScope {
       font.pixelSize: Style.font.caption
     }
   }
+  component SectionCard: Rectangle {
+    default property alias contents: body.data
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+    implicitHeight: body.implicitHeight + 2 * view.cardPadding
+    color: Qt.alpha(view.ink,0.025)
+    border.color: Qt.alpha(view.ink,0.18)
+    border.width: Math.max(1,Style.space(1))
+    radius: Style.cornerRadius
+    ColumnLayout {
+      id: body
+      anchors.fill: parent
+      anchors.margins: view.cardPadding
+      spacing: view.cardGap
+    }
+  }
   component CardHeading: RowLayout {
     required property string title
     Layout.fillWidth: true
@@ -211,35 +251,102 @@ FocusScope {
       id: stack
       width: parent.width
       spacing: Style.space(10)
-      RowLayout {
+      SectionCard {
+        id: accessCard
+        objectName: "accessCard"
         visible: view.mainScreen || !view.s
-        Layout.fillWidth: true
-        ControlsImpl.IconImage {
-          Layout.preferredWidth: Style.space(25)
-          Layout.preferredHeight: Style.space(25)
-          source: Qt.resolvedUrl("assets/reactor-logo-symbolic.svg")
-          color: view.ink
-          // Match the cropped provider mark without enlarging the layout slot.
-          scale: 512 / 328
-          sourceSize.width: Style.space(80)
-          sourceSize.height: Style.space(80)
-          fillMode: Image.PreserveAspectFit
-          visible: status === Image.Ready
+        GridLayout {
+          id: header
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          columns: 3
+          columnSpacing: Style.space(12)
+          rowSpacing: view.cardGap
+          readonly property real tabsWidth: Math.max(Style.space(354),accessTabs.implicitWidth)
+          readonly property bool stacked: width < brand.implicitWidth + tabsWidth + closeButton.implicitWidth + 2 * columnSpacing
+          RowLayout {
+            id: brand
+            Layout.row: 0
+            Layout.column: 0
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            spacing: Style.space(8)
+            ControlsImpl.IconImage {
+              Layout.preferredWidth: Style.space(25)
+              Layout.preferredHeight: Style.space(25)
+              source: Qt.resolvedUrl("assets/reactor-logo-symbolic.svg")
+              color: view.accent
+              // Match the cropped provider mark without enlarging the layout slot.
+              scale: 512 / 328
+              sourceSize.width: Style.space(80)
+              sourceSize.height: Style.space(80)
+              fillMode: Image.PreserveAspectFit
+              visible: status === Image.Ready
+            }
+            Label {
+              Layout.fillWidth: true
+              Layout.minimumWidth: 0
+              text: "Reactor"
+              font.bold: true
+              font.pixelSize: Style.font.title
+            }
+            Label {
+              visible: !view.s && !view.host.accessWarning
+              text: view.t.t("offline")
+              font.pixelSize: Style.font.caption
+              color: view.accent
+            }
+          }
+          AccessTabs {
+            id: accessTabs
+            settings: network
+            visible: !!view.s && network.networkProfile
+            Layout.row: header.stacked ? 1 : 0
+            Layout.column: header.stacked ? 0 : 1
+            Layout.columnSpan: header.stacked ? 3 : 1
+            Layout.preferredWidth: header.tabsWidth
+            Layout.minimumWidth: 0
+            Layout.fillWidth: header.stacked
+          }
+          ReactorButton {
+            id: closeButton
+            Layout.row: 0
+            Layout.column: 2
+            text: "×"
+            tooltipText: view.t.t("close")
+            Accessible.name: tooltipText
+            onClicked: host.dismiss()
+          }
         }
-        Label { text: "Reactor AI Router"; font.bold: true; font.pixelSize: Style.font.title; Layout.fillWidth: true }
         Label {
-          text: !view.s ? view.t.t("offline") : host.online ? view.t.t("cloudOn") : host.usingJev ? "JEV" : view.t.t("local")
-          color: view.accent
-          font.pixelSize: Style.font.caption
+          id: accessWarningLabel
+          visible: !!view.host.accessWarning
+          text: visible ? view.t.t(view.host.accessWarning) : ""
+          color: Commons.Color.warning
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          wrapMode: Text.Wrap
+          elide: Text.ElideNone
         }
-        ReactorButton {
-          text: "×"
-          tooltipText: view.t.t("close")
-          onClicked: host.dismiss()
+        NetworkSettings {
+          id: network
+          visible: !!view.s && view.mainScreen
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          host: view.host
+          onCurlRequested: url => {
+            if (!view.mainScreen || !curl.targets.some(row => row.value === url)) return
+            view.curlTab = network.networkProfile ? network.currentTab : ""
+            const row = view.curlTab === "vpn" ? network.selectedVpn : null
+            view.curlVpn = row && row.url === url && view.s.generation ?
+              {url:url, name:row.name, ip:row.ip, kind:row.kind, generation:view.s.generation} : null
+            view.section("curl")
+            curl.selectTarget(url)
+          }
         }
       }
       Label {
-        visible: !view.s || host.failed
+        visible: !view.host.accessWarning && (!view.s || host.failed)
         text: !view.s ? view.t.t("help") : view.t.t("error")
         Layout.fillWidth: true
         wrapMode: Text.Wrap
@@ -249,18 +356,11 @@ FocusScope {
         text: view.t.t("retry")
         onClicked: host.request("status","")
       }
-      NetworkSettings {
-        id: network
-        visible: !!view.s && view.mainScreen
-        Layout.fillWidth: true
-        host: view.host
-        onCurlRequested: view.section("curl")
-      }
       ColumnLayout {
         visible: !!view.s && host.section === "curl"
         Layout.fillWidth: true
         CardHeading { title: view.t.t("curlTitle") }
-        CurlSettings { id: curl; host: view.host; preferredAddress: network.clientIp; Layout.fillWidth: true }
+        CurlSettings { id: curl; host: view.host; Layout.fillWidth: true }
       }
       ColumnLayout {
         id: autoPage
@@ -482,73 +582,122 @@ FocusScope {
           view.forceActiveFocus()
         }
       }
-      ColumnLayout {
-        visible: !!view.s && view.mainScreen
-        Layout.fillWidth: true
-        spacing: Style.space(9)
-        Label {
-          visible: host.usingJev && !!view.s && view.s.jev !== "ready"
-          Layout.fillWidth: true
-          wrapMode: Text.Wrap
-          font.pixelSize: Style.font.caption
-          text: view.s ? view.t.t("jev" + view.s.jev) : ""
-        }
-        ReactorButton {
-          Layout.fillWidth: true
-          visible: !!view.s && view.s.cloud === "connected"
-          text: "Codex"
-          selected: !!view.s && view.s.mode === "codex"
-          onClicked: host.request("select","codex")
-        }
+      SectionCard {
+        id: devicesCard
+        objectName: "devicesCard"
+        visible: !!view.s && view.mainScreen && view.s.devices.length > 0
+        CardHeading { title: view.t.t("devicesHeading") }
         DeviceList {
           id: hardware
           Layout.fillWidth: true
           devices: view.s ? view.s.devices : []
           tr: view.t
-          maxHeight: Math.max(Style.space(112),Math.min(Style.space(244),view.availableHeight*0.34))
+          plainTip: view.plainTip
+          maxHeight: Math.max(Style.space(88),Math.min(Style.space(160),view.availableHeight * 0.22))
         }
-        RowLayout {
+      }
+      SectionCard {
+        objectName: "modelsCard"
+        visible: !!view.s && view.mainScreen
+        ColumnLayout {
+          id: modelTools
           Layout.fillWidth: true
-          Label {
+          Layout.minimumWidth: 0
+          spacing: Style.space(6)
+          RowLayout {
             Layout.fillWidth: true
-            text: view.activeRequest ? view.t.t("active").arg(view.activeRequest.model) : view.s && view.s.last.model ?
-              view.t.t("lastModel").arg(view.s.last.model) + " · " + State.routeSummary(view.s.last,view.t) : view.t.t("ready")
+            spacing: view.cardGap
+            Label {
+              text: view.t.t("modelsHeading")
+              font.bold: true
+              font.pixelSize: Style.font.subtitle
+            }
+            Label {
+              text: Commons.I18n.formatNumber(models.count)
+              font.pixelSize: Style.font.caption
+              opacity: 0.75
+            }
+            Label {
+              Layout.fillWidth: true
+              Layout.minimumWidth: 0
+              horizontalAlignment: Text.AlignRight
+              text: host.online ? view.t.t("cloudOn") : host.usingJev ? "JEV" : view.t.t("local")
+              font.pixelSize: Style.font.caption
+              color: view.accent
+            }
+            ReactorButton {
+              visible: !!view.s && view.s.cloud === "connected"
+              text: "Codex"
+              selected: !!view.s && view.s.mode === "codex"
+              onClicked: host.request("select","codex")
+            }
+            ReactorButton {
+              text: view.t.t("addModels")
+              onClicked: view.section("sources")
+            }
+          }
+          Label {
+            visible: host.usingJev && !!view.s && view.s.jev !== "ready"
+            Layout.fillWidth: true
             wrapMode: Text.Wrap
             font.pixelSize: Style.font.caption
-            opacity: 0.85
+            text: view.s ? view.t.t("jev" + view.s.jev) : ""
           }
-          ReactorButton { visible: !!view.activeRequest; text: view.t.t("cancel"); onClicked: if (view.activeRequest) host.request("cancel",view.activeRequest.id) }
-        }
-        TextField {
-          id: search
-          Layout.fillWidth: true
-          placeholderText: view.t.t("search")
-          maximumLength: 80
-          Keys.onDownPressed: models.forceActiveFocus()
-          onAccepted: if (models.count) host.request("select", models.model[0].id)
-        }
-        Item {
-          Layout.fillWidth: true
-          implicitHeight: Math.max(heading.implicitHeight,clearFilters.implicitHeight)
-          ModelColumns {
-            id: heading
-            anchors.fill: parent
-            anchors.leftMargin: Style.space(16)
-            anchors.rightMargin: view.actionWidth + Style.space(8)
+          RowLayout {
+            Layout.fillWidth: true
+            Label {
+              Layout.fillWidth: true
+              Layout.minimumWidth: 0
+              text: view.activeRequest ? view.t.t("active").arg(view.activeRequest.model) : view.s && view.s.last.model ?
+                view.t.t("lastModel").arg(view.s.last.model) + " · " + State.routeSummary(view.s.last,view.t) : view.t.t("ready")
+              wrapMode: Text.Wrap
+              font.pixelSize: Style.font.caption
+              opacity: 0.8
+            }
+            ReactorButton { visible: !!view.activeRequest; text: view.t.t("cancel"); onClicked: if (view.activeRequest) host.request("cancel",view.activeRequest.id) }
           }
-          ReactorButton {
-            id: clearFilters
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            width: view.actionWidth
-            visible: view.filters.length > 0 || search.text.length > 0
-            text: view.t.t("reset")
-            tooltipText: view.t.t("resetFilters")
-            onClicked: view.resetFilters()
+          Item {
+            id: searchDock
+            visible: view.compactColumns
+            Layout.fillWidth: true
+            implicitHeight: search.implicitHeight
+          }
+          Item {
+            Layout.fillWidth: true
+            implicitHeight: Math.max(heading.implicitHeight,search.implicitHeight,clearFilters.implicitHeight)
+            ModelColumns {
+              id: heading
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(16)
+              anchors.rightMargin: view.actionWidth + Style.space(8)
+            }
+            TextField {
+              id: search
+              parent: view.compactColumns ? searchDock : heading.nameArea
+              anchors.verticalCenter: parent.verticalCenter
+              width: view.compactColumns ? parent.width : Math.max(0,parent.width - Style.space(6))
+              placeholderText: view.t.t("search")
+              Accessible.name: placeholderText
+              maximumLength: 80
+              Keys.onDownPressed: models.forceActiveFocus()
+              onAccepted: if (models.count) host.request("select", models.model[0].id)
+            }
+            ReactorButton {
+              id: clearFilters
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              width: view.actionWidth
+              visible: view.filters.length > 0 || search.text.length > 0
+              text: view.compactColumns ? "×" : view.t.t("reset")
+              tooltipText: view.t.t("resetFilters")
+              Accessible.name: tooltipText
+              onClicked: view.resetFilters()
+            }
           }
         }
         ListView {
           id: models
+          objectName: "modelsList"
           LeftScrollBar { list: models }
           property var entries: []
           property var recent: []
@@ -573,9 +722,27 @@ FocusScope {
             }
           }
           Component.onCompleted: refresh()
-          Connections { target: view; function onSChanged() { models.refresh() } }
+          Connections {
+            target: view
+            function onSChanged() {
+              if (!State.networkProfile(view.s)) view.curlTab = ""
+              // A later snapshot can reuse the same URL, even on a different interface.
+              if (view.curlVpn && !view.curlVpnCurrent()) view.curlVpn = null
+              if (!view.s) {
+                view.host.editing = false
+                view.section("")
+                view.resetFilters()
+                models.recent = []
+              }
+              models.refresh()
+            }
+          }
           Layout.fillWidth: true
-          Layout.preferredHeight: Style.space(38) * Math.min(Math.max(2, count), 7, Math.max(2, Math.floor((view.availableHeight-hardware.implicitHeight-network.implicitHeight-Style.space(298)) / Style.space(38))))
+          readonly property real rowHeight: Style.space(36)
+          readonly property real room: view.availableHeight - accessCard.implicitHeight - stack.spacing
+            - (devicesCard.visible ? devicesCard.implicitHeight + stack.spacing : 0)
+            - 2 * view.cardPadding - modelTools.implicitHeight - view.cardGap
+          Layout.preferredHeight: rowHeight * Math.min(Math.max(2,count),7,Math.max(2,Math.floor(room / rowHeight)))
           clip: true
           keyNavigationEnabled: true
           boundsBehavior: Flickable.StopAtBounds
@@ -591,7 +758,7 @@ FocusScope {
             id: modelRow
             required property int index
             width: ListView.view.width
-            height: Style.space(38)
+            height: models.rowHeight
             radius: Style.cornerRadius
             color: (view.s && view.s.mode === modelData.id) || hover.containsMouse || (models.activeFocus && ListView.isCurrentItem) ? Qt.alpha(view.accent,0.18) : "transparent"
             ModelColumns {
@@ -610,7 +777,7 @@ FocusScope {
               onClicked: host.request("select",modelData.id)
               PanelToolTip {
                 visible: hover.containsMouse && view.mainScreen
-                text: view.featureHint(modelRow.modelData)
+                text: view.plainTip(view.featureHint(modelRow.modelData))
               }
             }
             ReactorButton {
@@ -619,17 +786,15 @@ FocusScope {
               anchors.verticalCenter: parent.verticalCenter
               width: view.actionWidth
               horizontalPadding: Style.space(4)
-              text: modelData.id === "auto" ? view.t.t("autoSettings") + "  ›" : (modelData.policy.enabled ? "AUTO " + modelData.policy.priority : view.t.t("manual")) + "  ›"
-              tooltipText: view.t.t("configure")
+              readonly property string actionLabel: modelData.id === "auto" ? view.t.t("autoSettings") :
+                modelData.policy.enabled ? "AUTO " + modelData.policy.priority : view.t.t("manual")
+              text: view.compactColumns ? "󰒓" : actionLabel + "  ›"
+              tooltipText: view.compactColumns ? view.plainTip(actionLabel) : view.t.t("configure")
+              Accessible.name: view.t.t("configure")
               onClicked: view.edit(modelData)
             }
           }
           Label { visible: !models.count; text: view.t.t("empty"); anchors.centerIn: parent }
-        }
-        ReactorButton {
-          Layout.fillWidth: true
-          text: view.t.t("addModels")
-          onClicked: view.section("sources")
         }
       }
     }
@@ -664,10 +829,10 @@ FocusScope {
     ReactorButton {
       visible: curl.visible
       Layout.fillWidth: true
-      enabled: !!curl.commandText
+      enabled: !!curl.commandText && !host.pending
       selected: enabled
       text: view.t.t(host.copied === "curl" ? "copied" : "curlCopy")
-      onClicked: host.copyValue("curl",curl.commandText)
+      onClicked: if (enabled && curl.address) host.copyValue("curl",curl.commandText,curl.address)
     }
     Repeater {
       model: sources.selecting ? (sources.weights ? ["download"] :

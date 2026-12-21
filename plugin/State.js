@@ -1,3 +1,14 @@
+// Monotonic nanoseconds can exceed JS integer precision. Compare canonical decimal strings.
+function newerRevision(next, latest) {
+  if (next === undefined) return !latest
+  return next.length !== latest.length ? next.length > latest.length : next > latest
+}
+
+// The profile grants access to network controls. The current listener mode does not.
+function networkProfile(state) {
+  return !!state && state.accessProfile === "network" && validNetwork(state.network) && state.network.mode !== undefined
+}
+
 function decode(text) {
   if (!text || text.length > 262144) return null
   try {
@@ -5,6 +16,7 @@ function decode(text) {
     const id = /^[a-z0-9]+([.-][a-z0-9]+)*$/
     function valid(v) { return typeof v === "string" && v.length <= 80 && id.test(v) }
     if (!s || s.schema !== 1 || !/^[0-9a-f]{16}$/.test(s.generation) || !valid(s.mode) || !valid(s.cloud)) return null
+    if (s.snapshotRevision !== undefined && (typeof s.snapshotRevision !== "string" || !/^[1-9][0-9]*$/.test(s.snapshotRevision))) return null
     if (!Array.isArray(s.models) || s.models.length > 64 || !s.models.every(m => valid(m.id) && valid(m.role) && Number.isInteger(m.ctx) && m.ctx > 0 && m.ctx <= 1048576)) return null
     if (!Number.isInteger(s.port) || s.port < 1024 || s.port > 65535) return null
     if (!Array.isArray(s.tokens) || s.tokens.length > 16 || !s.tokens.every(t => typeof t === "string" && /^[a-f0-9]{12}$/.test(t))) return null
@@ -34,15 +46,15 @@ function decode(text) {
       Array.isArray(d.models) && d.models.every(m => title(m.name) && (m.used === null || size(m.used)) &&
         size(m.shared) && typeof m.estimated === "boolean")))) return null
     if (!s.devices || !s.devices.length) s.devices = s.gpus.map(g => ({kind:"GPU", name:g.name,total:g.total,used:g.used,models:[]}))
-    if (s.network !== undefined) {
-      const n = s.network
-      if (typeof n.active !== "boolean" || !Number.isInteger(n.port) || n.port < 1024 || n.port > 65535 ||
-          (n.lastBind !== undefined && n.lastBind !== "" && !ipv4(n.lastBind)) ||
-          !(ipv4(n.bind) || (!n.active && n.bind === "")) || typeof n.suffix !== "string" ||
-          (n.active ? !/^[0-9a-f]{6}$/.test(n.suffix) : n.suffix !== "")) return null
-    }
     if (!Array.isArray(s.active) || s.active.length > 16 || !s.active.every(a => valid(a.model) && /^[0-9a-f]{16}$/.test(a.id))) return null
     if (!s.last || (s.last.model && (!valid(s.last.model) || !valid(s.last.state) || !valid(s.last.reason)))) return null
+    if (s.accessProfile === "local") delete s.network
+    else if (!networkProfile(s)) {
+      if (s.accessProfile === "network" && s.network !== undefined && !validNetwork(s.network)) return null
+      // Pre-profile services could listen on every interface. Carry only a warning, never their data.
+      return {accessProfile:"unconfirmed", snapshotRevision:s.snapshotRevision,
+              networkReportedActive:s.network?.active === true}
+    }
     return s
   } catch (e) { return null }
 }
@@ -267,25 +279,92 @@ function ipv4(ip) {
   const parts = ip.split(".")
   return parts.length === 4 && parts.every(s => /^(0|[1-9]\d{0,2})$/.test(s) && Number(s) <= 255)
 }
-function interfaces(text, includeAll = false) {
+function ipv6Words(ip) {
+  if (typeof ip !== "string" || ip.length > 39) return null
+  const halves = ip.split("::")
+  const left = halves[0] ? halves[0].split(":") : []
+  const right = halves[1] ? halves[1].split(":") : []
+  const missing = 8 - left.length - right.length
+  if (halves.length > 2 || (halves.length === 1 ? missing !== 0 : missing < 1) ||
+      !left.concat(right).every(w => /^[0-9a-f]{1,4}$/i.test(w))) return null
+  return left.concat(Array(missing).fill("0"),right).map(w => parseInt(w,16))
+}
+function vpnIp(ip) {
+  if (ipv4(ip)) return !/^(0\.|127\.|169\.254\.)/.test(ip) && Number(ip.split(".")[0]) < 224
+  const words = ipv6Words(ip)
+  if (!words || (words[0] & 0xffc0) === 0xfe80 || words[0] >= 0xff00) return false
+  // Exclude unspecified, loopback and IPv4-mapped addresses, including expanded forms.
+  if (words.slice(0,5).some(w => w !== 0)) return true
+  return words[5] !== 0xffff && (words[5] !== 0 || words[6] !== 0 || words[7] > 1)
+}
+function interfaceName(name) {
+  return typeof name === "string" && /^[a-zA-Z0-9._-]{1,15}$/.test(name)
+}
+function vpnRow(row) {
+  return !!row && ["WireGuard","NetBird","Tailscale","ZeroTier"].includes(row.kind) &&
+    interfaceName(row.name) && vpnIp(row.ip) && (row.wired === undefined || typeof row.wired === "boolean")
+}
+
+function ipKey(ip) {
+  return ipv4(ip) ? ip : ipv6Words(ip).join(":")
+}
+
+function vpnUrl(ip,port) {
+  return "http://" + (ipv4(ip) ? ip : "[" + ip + "]") + ":" + port + "/v1"
+}
+
+function networkInfo(text) {
+  if (typeof text !== "string" || !text || text.length > 65536) return null
   try {
-    const rows = JSON.parse(text).interfaces
-    return Array.isArray(rows) && rows.length <= 64 && rows.every(r => ipv4(r.ip) && r.ip !== "0.0.0.0" &&
-      typeof r.name === "string" && /^[a-zA-Z0-9._:-]{1,32}$/.test(r.name)) ? rows.filter(r => includeAll || r.wired === true) : []
-  } catch (e) { return [] }
+    const data = JSON.parse(text)
+    if (!Array.isArray(data.interfaces) || data.interfaces.length > 64) return null
+    const legacy = data.helper === undefined && data.observed === undefined
+    if (!legacy && (!["ready","absent","unavailable"].includes(data.helper) ||
+        !Number.isSafeInteger(data.observed) || data.observed < 0)) return null
+    const rows = []
+    for (const row of data.interfaces) {
+      if (!vpnRow(row) || rows.some(r => r.name === row.name && ipKey(r.ip) === ipKey(row.ip))) continue
+      rows.push({name:row.name,ip:row.ip,kind:row.kind})
+    }
+    return {interfaces:rows,helper:legacy ? "unavailable" : data.helper,observed:legacy ? null : data.observed}
+  } catch (e) { return null }
+}
+
+function interfaces(text) {
+  const info = networkInfo(text)
+  return info ? info.interfaces : []
+}
+
+function availableVpns(entries,n) {
+  const active = activeVpns(n)
+  if (active.length >= 16) return []
+  const used = new Set(active.map(row => ipKey(row.ip)))
+  return entries.filter(row => {
+    if (!vpnRow(row)) return false
+    const key = ipKey(row.ip)
+    if (used.has(key)) return false
+    used.add(key)
+    return true
+  })
 }
 
 function shellArg(value) {
   return "'" + value.replace(/'/g, "'\\''") + "'"
 }
 
-function curlCommand(state, ip, chat, model, prompt, stream) {
-  if (!state || !ipv4(ip) || ip === "0.0.0.0") return ""
-  const local = ip === "127.0.0.1"
-  if (!local && (!state.network || !state.network.active ||
-      (state.network.bind !== "0.0.0.0" && state.network.bind !== ip))) return ""
-  const port = local ? state.port : state.network.port
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) return ""
+function curlTargets(state) {
+  const primary = endpoint(state)
+  if (!primary) return []
+  const urls = networkProfile(state) ? activeVpns(state.network).map(row => row.url) : []
+  if (!urls.length) urls.push(primary)
+  const local = localEndpoint(state)
+  if (local && local !== primary) urls.push(local)
+  return urls.map(url => ({value:url,label:url}))
+}
+
+function curlCommand(state, url, chat, model, prompt, stream) {
+  if (!activeEndpoint(state,url)) return ""
+  const local = url === localEndpoint(state)
   const args = ["curl -q --fail-with-body -sS --noproxy '*'"]
   if (!local) args.push("--variable %REACTOR_TOKEN", "--expand-header 'Authorization: Bearer {{REACTOR_TOKEN:trim}}'")
   if (chat) {
@@ -293,7 +372,7 @@ function curlCommand(state, ip, chat, model, prompt, stream) {
     if (stream) args.push("--no-buffer")
     args.push("--json " + shellArg(JSON.stringify({model:model, messages:[{role:"user",content:prompt}],stream:stream})))
   }
-  args.push("http://" + ip + ":" + port + "/v1/" + (chat ? "chat/completions" : "models"))
+  args.push(shellArg(url + (chat ? "/chat/completions" : "/models")))
   return args.join(" \\\n  ")
 }
 
@@ -305,8 +384,69 @@ function networkSecret(line, suffix) {
   } catch (e) { return "" }
 }
 
-function nextAddress(net) {
-  return net.active ? "127.0.0.1" : net.bind || net.lastBind || "0.0.0.0"
+function proxyUrl(url) {
+  if (typeof url !== "string" || url.length > 272) return false
+  const match = /^https:\/\/(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::(\d{1,5}))?\/v1$/.exec(url)
+  if (!match || (match[2] && (Number(match[2]) < 1 || Number(match[2]) > 65535))) return false
+  const host = match[1]
+  if (host[0] === "[") {
+    const ip = host.slice(1,-1)
+    // A dotted IPv4 tail occupies two IPv6 words.
+    const tail = ip.slice(ip.lastIndexOf(":") + 1)
+    const pair = tail === "0.0.0.0" ? "0:0" : "0:1"
+    const words = ipv6Words(ipv4(tail) ? ip.slice(0,-tail.length) + pair : ip)
+    return !!words && words[0] < 0xff00 && words.some(w => w !== 0)
+  }
+  if (ipv4(host)) return host !== "0.0.0.0" && !/^(22[4-9]|23\d)\./.test(host)
+  const labels = host.split(".")
+  return host.length <= 253 && !/^(\d+|0[xX][0-9a-fA-F]+)$/.test(labels[labels.length-1]) &&
+    labels.every(label => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label))
+}
+function validNetwork(n) {
+  if (!n || typeof n.active !== "boolean" || !Number.isInteger(n.port) || n.port < 1 || n.port > 65535 ||
+      typeof n.suffix !== "string" || (n.active ? !/^[0-9a-f]{6}$/.test(n.suffix) : n.suffix !== "")) return false
+  if (n.bindings !== undefined) {
+    const rows = n.bindings
+    if (!Array.isArray(rows) || rows.length > 16 || (n.mode !== "vpn" && rows.length)) return false
+    if (n.mode === "vpn") {
+      const seen = []
+      for (const row of rows) {
+        if (!vpnRow(row) || row.url !== vpnUrl(row.ip,n.port)) return false
+        const key = ipKey(row.ip)
+        if (seen.includes(key)) return false
+        seen.push(key)
+      }
+      if (!rows.length || rows[0].name !== n.interface || rows[0].ip !== n.bind || rows[0].url !== n.url) return false
+    }
+  }
+  // Old status files can outlive an upgrade. Never infer a VPN or restore lastBind.
+  if (n.mode === undefined) return (ipv4(n.bind) || (!n.active && n.bind === "")) &&
+    (n.lastBind === undefined || n.lastBind === "" || ipv4(n.lastBind))
+  if (n.lastBind !== undefined && n.lastBind !== "" && n.lastBind !== n.bind) return false
+  if (n.mode === "local") return !n.active && n.bind === "" && n.interface === "" && n.url === ""
+  if (n.mode === "proxy") return n.bind === "127.0.0.1" && n.interface === "" &&
+    (proxyUrl(n.url) || (!n.active && n.url === ""))
+  if (n.mode !== "vpn" || !interfaceName(n.interface) || !vpnIp(n.bind)) return false
+  return n.url === vpnUrl(n.bind,n.port) || (!n.active && n.url === "")
+}
+
+function activeVpns(n) {
+  if (!n || n.mode !== "vpn" || !n.active || !validNetwork(n)) return []
+  return n.bindings || [{name:n.interface,ip:n.bind,kind:"VPN",url:n.url}]
+}
+
+function activeEndpoint(state,url) {
+  // Local and remote copies share the cURL allowlist, including its invalid-status guard.
+  return !!url && curlTargets(state).some(row => row.value === url)
+}
+function localEndpoint(state) {
+  return state && (state.accessProfile === "local" || networkProfile(state)) &&
+    Number.isInteger(state.port) && state.port >= 1024 && state.port <= 65535 ?
+    "http://127.0.0.1:" + state.port + "/v1" : ""
+}
+function endpoint(state) {
+  if (!networkProfile(state) || state.network.mode === "local") return localEndpoint(state)
+  return state.network.active ? state.network.url : ""
 }
 
 function validJevKey(value) {

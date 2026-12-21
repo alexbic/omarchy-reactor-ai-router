@@ -194,12 +194,27 @@ def save_jev_key(generation=None):
 
 
 if __name__=='__main__':
+    # Keep these client-only commands out of the generic control/action path.
+    if sys.argv[1:2] and sys.argv[1].startswith('firewall-'):
+        from reactor.firewall import command
+        result=command(sys.argv[1:],control)
+        print(json.dumps(result,separators=(',',':')))
+        sys.exit(0 if result['state'] in ('configured','missing') else 1)
     parser=argparse.ArgumentParser()
-    parser.add_argument('action',choices=['status','devices','key-path','network-on','network-off','network-info','network-rotate','network-copy','network-read','select','source-list','source-hub','source-batch','source-cancel','source-folder','source-enable','source-disable','source-link','source-unlink','source-add','source-allow','source-pause','source-resume','source-remove','connect','disconnect','cancel','ask','models','chat','agent','pi','check-pi','policy','explain','jev-enabled','jev-retry','jev-key','token-create','token-revoke'])
+    parser.add_argument('action',choices=['status','devices','key-path','network-on','network-add','network-remove','network-off','network-info','network-rotate','network-copy','network-read','select','source-list','source-hub','source-batch','source-cancel','source-folder','source-enable','source-disable','source-link','source-unlink','source-add','source-allow','source-pause','source-resume','source-remove','connect','disconnect','cancel','ask','models','chat','agent','pi','check-pi','policy','explain','jev-enabled','jev-retry','jev-key','token-create','token-revoke'])
     parser.add_argument('value',nargs='?',default='')
     parser.add_argument('--generation')
     parser.add_argument('--model',default='default')
     args=parser.parse_args()
+    if args.action in ('network-add','network-remove'):
+        from ipaddress import ip_address
+        try:
+            mode,name,ip=args.value.split(':',2)
+            addr=ip_address(ip)
+        except ValueError:
+            parser.error('expected vpn:<name>:<ip>')
+        if mode!='vpn' or not name or str(addr)!=ip or '%' in ip or addr.is_unspecified:
+            parser.error('expected vpn:<name>:<ip>')
     try:
         if args.action=='devices':
             print(json.dumps(device_summary(control()),ensure_ascii=False))
@@ -210,10 +225,7 @@ if __name__=='__main__':
         elif args.action in ('chat','agent','check-pi'):
             launch_pi(args.action=='agent',args.action=='check-pi')
         elif args.action=='network-info':
-            data=control('network-info')
-            for row in data['interfaces']:
-                row['wired']=wired_interface(row['name'])
-            print(json.dumps(data))
+            print(json.dumps(control('network-info','',args.generation)))
         elif args.action=='network-copy':
             print(json.dumps(copy_network_token(args.generation)))
         elif args.action=='token-create':

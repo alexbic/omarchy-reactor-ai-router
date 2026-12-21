@@ -26,15 +26,19 @@ class PanelInstallationTests(TestCase):
         self.addCleanup(patch.stop)
         return patch.start()
 
-    def test_missing_agents_installs_owning_package_once(self):
-        def restore(*args, **kwargs):
-            panel.STOCK.mkdir()
-            for name in ('manifest.json', 'Panel.qml'):
-                (panel.STOCK/name).touch()
-        self.run.side_effect = restore
+    def test_missing_agents_requires_separate_repair_without_commands(self):
+        for present in ((), ('manifest.json',), ('Panel.qml',)):
+            with self.subTest(present=present), TemporaryDirectory() as tmp, \
+                 mock.patch.object(panel, 'STOCK', Path(tmp)):
+                for name in present:
+                    (panel.STOCK/name).touch()
+                with self.assertRaisesRegex(SystemExit, 'Agents.*[Rr]estore Omarchy separately'):
+                    panel.ensure_agents()
+        panel.STOCK.mkdir()
+        for name in ('manifest.json', 'Panel.qml'):
+            (panel.STOCK/name).touch()
         panel.ensure_agents()
-        panel.ensure_agents()
-        self.run.assert_called_once_with(['sudo', 'pacman', '-S', 'omarchy'], check=True)
+        self.run.assert_not_called()
 
     def test_settings_only_and_local_edits_are_preserved(self):
         self.assertTrue(panel.install_settings())

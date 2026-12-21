@@ -10,32 +10,59 @@ Both screenshots show the QML interface with sample devices and models. No model
 
 ## Requirements
 
-- Omarchy Quattro with the stock Agents panel, Quickshell and user systemd. The installer checks the installed Agents source before integration. A different panel revision or local edits can block setup.
-- Python 3.11+ with venv and pip, Git, Pi (`pi` on PATH), and the standard Omarchy utilities including `jq` and `wl-copy`. [Python packages](requirements.txt) are installed in a separate environment. If the built-in Agents files are missing, the panel installer can request a reinstall of the Omarchy package through pacman.
+- Omarchy Quattro with Quickshell and user systemd. The built-in Agents panel must already be installed. If its files are missing, the Reactor installer stops before making any changes. A different panel revision or local edits can also block setup.
+- Python 3.11+ with venv and pip, Git, Pi (`pi` on PATH), and the standard Omarchy utilities including `jq` and `wl-copy`. [Python packages](requirements.txt) are installed in a separate environment.
+- For commands copied from **cURL**, use curl 7.76.0+ for local GET, 7.82.0+ for local POST (`--json`) and **8.3.0+ for VPN or HTTPS** (`--variable`, `--expand-header`). Network setup requires Linux, systemd, Polkit and `ip` (iproute2) for VPN discovery.
 - For local text inference, install a compatible model with Omarchy Local AI or use native mode with your own `llama-server` and `llama-swap`. Empty installations can open settings but cannot generate text with AUTO until a compatible local profile participates.
 - Optional services include supported Omarchy Agents providers, TypeSafe JEV for routing and Hugging Face for discovery and downloads. Native image and video models need compatible weights, stable-diffusion.cpp for images, or PyTorch, [Diffusers dependencies](requirements-video.txt) and FFmpeg with libx264 for video. Third-party software and weights retain their own licenses.
 
 ## Installation
 
-**Manual setup required.** Review the code before enabling it. Run as your desktop user inside an unlocked Omarchy session. Keep existing manual installations on their current update path. The marketplace and manual installations share a plugin ID, command and service name.
+Get the installer from a trusted source and review the code before running it. The SHA-256 checksums in the Polkit dialog verify file integrity, not the author's identity. Run these commands as your desktop user in an unlocked Omarchy session. `omarchy plugin add` fetches the plugin; it does not run the Reactor installer.
 
 ```bash
 omarchy plugin add https://github.com/alexbic/omarchy-reactor-ai-router.git
 cd ~/.config/omarchy/plugins/alexbic.reactor-ai-router
-python3 -B ops/marketplace.py check
 ```
 
-Choose **one** command for the first installation.
+**For Marketplace setup, use only the checkout created by Omarchy.** `ops/marketplace.py` refuses a separate manual checkout, a conflicting `reactorctl` or service, and the previous plugin ID. For a new manual installation, see [service setup](#подготовка-службы) and [panel setup](#установка-и-обновление-интерфейса). If you already have a manual installation, keep its [own update path](ops/ROLLBACK.md#обновление-нативной-установки). Do not install both: they share the plugin ID, command and service name.
+
+### Choose who can connect
+
+Choose **one** command pair. For your own `llama-server` and `llama-swap`, [select the native loader](#choose-the-model-loader-separately) **before** the first `install`.
+
+Both `check` and `install` accept **at most one** access flag: `--local` or `--network`. `check` makes no changes. Without a flag, a first installation or an upgrade with no saved profile defaults to **Local**. Later updates keep the saved profile. If your version does not recognize these flags, stop rather than running the installer as root or installing the Helper by hand.
+
+**Local — apps on this computer only.** Reactor listens on loopback (`127.0.0.1:19480`). You can copy the API URL and cURL examples. There is no Network Helper, network interface scan, VPN or Proxy UI, or remote API management.
 
 ```bash
-# Use installed Omarchy Local AI text models and their own runtimes
-python3 -B ops/marketplace.py install
-
-# Alternatively, manage GGUF files and optional media engines directly
-python3 -B ops/marketplace.py install --native
+python3 -B ops/marketplace.py check --local
+python3 -B ops/marketplace.py install --local
 ```
 
-Native mode accepts `--server /absolute/path/to/llama-server --swap /absolute/path/to/llama-swap`. Choose models in **Manage models**. Newly linked GGUF files start in manual mode. Enable AUTO in each model's settings and describe its job. In the default Omarchy mode installed text recipes start with editable generic AUTO descriptions. Large models still need to fit in memory.
+**Network — allow remote access to be configured.** Use this pair instead. With your approval in the Polkit dialog, the installer sets up the system [Network Helper](docs/REMOTE_ACCESS.md#english-summary). This does **not** open a network port. Stay in Local mode or explicitly choose [VPN-only or HTTPS](docs/REMOTE_ACCESS.md#english-summary). An administrator must set up the HTTPS reverse proxy and certificates on the Reactor host.
+
+```bash
+python3 -B ops/marketplace.py check --network
+python3 -B ops/marketplace.py install --network
+```
+
+**Interrupted installation.** If you decline the Polkit request, the installer does not prompt again automatically. The Reactor service may remain stopped. [Check the service and sockets](ops/ROLLBACK.md#проверка--verification) before retrying. To finish, rerun `check` and `install` with the desired profile explicitly selected (`--local` or `--network`). If a failed switch to Network left this installation's Helper behind and you want to stay on Local, rerun `install --local` and approve its removal in Polkit.
+
+### Choose the model loader separately
+
+Both profiles use Omarchy Local AI by default. To manage GGUF files and optional media engines directly, append `--native` to both commands on first installation. The access profile does not select models, enable or disable cloud providers, or change JEV or AUTO rules. Local limits **incoming connections**, not outgoing requests.
+
+For example, run **this pair instead of the default installation** for Local with native engines on `PATH`. Substitute `--network` for `--local` on both lines for Network. If the binaries are not on `PATH`, append `--server /absolute/path/to/llama-server --swap /absolute/path/to/llama-swap` to both commands.
+
+```bash
+python3 -B ops/marketplace.py check --local --native
+python3 -B ops/marketplace.py install --local --native
+```
+
+The installer keeps an existing `private/config.json`; repeating `install` with loader flags does not switch engines. This is still a Marketplace installation: use [Updates](#updates), not the [manual checkout procedure](#подготовка-службы).
+
+Choose models in **Manage models**. Newly linked GGUF files start in manual mode. Enable AUTO in each model's settings and describe its job. In the default Omarchy mode installed text recipes start with editable generic AUTO descriptions. Large models still need to fit in memory.
 
 Running `install` creates a private data directory, two local keys, a user systemd unit and a `~/.local/bin/reactorctl` link. It starts the service, enables the panel, creates or updates a user clone of Agents, enables that clone and may restart the shell. This changes the active Agents widget. It leaves system QML intact. Existing unrelated launchers, units and unrecognized edits to managed panel files stop installation. Back up a customized Agents clone before proceeding.
 
@@ -47,13 +74,42 @@ The dashboard reads CPU, DRM and available NVIDIA memory counters. Omarchy Local
 
 **Manage models → Cloud** lists supported providers detected through Agents. Codex and Claude Code need their respective signed-in CLIs. OpenRouter, DeepSeek, Fireworks, MiniMax, ZAI and Synthetic use compatible OpenCode and Pi integrations. A provider's presence in Agents alone does not guarantee a usable model catalog. Enable a model explicitly for owner use. Cloud grants pause on service restart. Reconnect from the panel. Cloud AUTO requires an explicit directive such as `Cloud: summarize this` and a participating model.
 
-Local apps on this machine can use the loopback API without a token. Remote access, cloud inference and JEV start off. Enabling JEV can send a filtered request excerpt and model descriptions to TypeSafe, including for loopback callers. Cloud executors can receive the conversation. Use `X-Reactor-Local-Only: 1` from the first request for local processing. Network access uses a separate token and plain HTTP. Keep it on a trusted network. Review the provider, download and privacy sections below before enabling optional services.
+Cloud inference and JEV start off. Enabling JEV can send a filtered request excerpt and model descriptions to TypeSafe, including for loopback callers. Cloud executors can receive the conversation. Use `X-Reactor-Local-Only: 1` on every request from the start for local processing. Review the provider, download and privacy sections below before enabling optional services.
+
+### Remote clients (Network profile only)
+
+Apps on this machine can use `127.0.0.1:19480` without a token. **Never forward this port.** Legacy settings do not enable remote access. Choose **VPN-only** (up to 16 verified interface and IPv4/IPv6 address pairs at once) or **HTTPS** through a same-host reverse proxy targeting `127.0.0.1:19482`, never both. All remote addresses share one network Bearer token, including for `GET /v1/models`. It allows local models, not cloud execution or administration. AUTO can still use JEV. Rotating the token affects every remote client.
+
+The **Access** label shows the active mode. Switching tabs only changes the view. Choose **Local**, an active **VPN** address or the external **Reverse Proxy** URL, then click **Copy** or **cURL**. Local and cloud executors are configured independently of incoming access. Selecting an address does not change client permissions.
+
+Open **Settings** on the active VPN or Reverse Proxy tab to copy the token separately. The copied command reads `REACTOR_TOKEN` on the client; never paste the secret into the command. For local-only processing, add `-H 'X-Reactor-Local-Only: 1'` to each chat request; the panel does not add it. See the [client example and remote checks](docs/REMOTE_ACCESS.md#client-curl).
+
+With UFW already enabled and its saved rules readable, **VPN → Settings** can add or remove Reactor’s permanent rule for an active VPN address on a directly connected private IPv4 subnet. If several pairs are active, configure them one at a time. The rule allows TCP from the connected private subnet on that interface to the exact VPN address and API port. Each change requires confirmation in the panel and Polkit approval. Reactor does not enable UFW or modify third-party or ambiguous rules. **Rule saved** does not prove connectivity. Remove the rule if no longer needed **before disconnecting the VPN, switching modes or uninstalling**. These actions do not remove it. Leave IPv6 and complex cases to an administrator.
+
+Use `reactorctl network-info` to find eligible pairs. `reactorctl network-add vpn:<name>:<ip>` adds one from Local mode or VPN-only, `reactorctl network-remove vpn:<name>:<ip>` removes one, `reactorctl network-on vpn:<name>:<ip>` replaces the selection and `reactorctl network-off` clears it. A failed check removes only the affected pair. Losing or removing the last one returns Reactor to Local mode. New and returning addresses require explicit selection. Neither direct LAN nor wildcard binding is allowed.
+
+**ZeroTier.** On Linux, ZeroTier may run under a dedicated `zerotier-one` account. ZeroTier TAP requires the Helper. If the direct CLI query fails, the Helper can use the [root-only `reactor-zt-status.socket`](docs/REMOTE_ACCESS.md#zerotier-status-bridge). A returned denial is final; bridged networks are not eligible. Reactor only offers verified devices. Do not copy the ZeroTier token or change its file permissions.
+
+**Tailscale and userspace NetBird** require more than CLI status, even with the [Linux systemd Helper](docs/REMOTE_ACCESS.md#english-summary). The provider’s local Unix socket must identify a UID 0 daemon whose TUN descriptor in `/proc` names the same interface. This check does not apply to native WireGuard or ZeroTier TAP.
+
+The sandboxed Helper has no capabilities, so Linux may block it from reading a more privileged daemon’s `/proc` entries. `ready` confirms a valid snapshot, not TUN verification. Reactor omits unverified pairs and closes their listeners. Do not grant extra privileges or weaken the sandbox.
+
+Reactor runs unprivileged and polls local state, not remote peers. Helper snapshots can be up to 4 seconds old, so IP loss may not show up immediately.
+
+### Switch access profiles
+
+- To pause remote access, choose **Local → Disable network access** or run `reactorctl network-off`. This closes the remote listeners but keeps the Network profile and Helper. Select a route again when needed.
+- To switch profiles, repeat the matching `check` and `install` pair above. From Network, `install --local` clears remote bindings and asks for Polkit approval to remove only the Helper managed by this installation. Returning to Network does not restore the old routes. Model and provider settings are preserved. The installer does not overwrite or remove a third-party or manually installed Helper.
 
 ### Migrating the pre-release ID
 
 The plugin ID is now `alexbic.reactor-ai-router`. For a manual installation under `~/Projects`, follow the [native update steps](ops/ROLLBACK.md#обновление-нативной-установки). The installer backs up the recognized old panel and updates the settings shortcut. If you installed the pre-release **Git checkout** under `io.github.alexbic.reactor-ai-router`, use its removal instructions before updating it, then add the new ID using the installation steps above. Preserve the external data directory. Do not install both IDs. The service name, API routes and Agents provider ID stay the same.
 
 ### Updates
+
+**Legacy LAN or wildcard listener?** Before updating, [disable access with the old installed CLI, stop your matching user service and verify the old port](ops/ROLLBACK.md#legacy-lan). Updating the checkout and running `check` do not stop the old service. If setup fails, check the port again. The new panel is not proof of closure. Complete `install` below.
+
+For Marketplace installations, including `--native`, finish requests and downloads first. Stop at the first error. Network updates also require Polkit approval and can restore previously active listeners after a clean restart. To keep them closed in Network, [review UFW rules](ops/ROLLBACK.md#сначала-проверьте-сеть--check-remote-access-first) and run `reactorctl network-off` before updating.
 
 ```bash
 omarchy plugin update alexbic.reactor-ai-router
@@ -62,43 +118,70 @@ python3 -B ops/marketplace.py check
 python3 -B ops/marketplace.py install
 ```
 
-Existing setup files and loader choice are preserved. Marketplace paths for `private/`, `runtime/` and `.venv/` below are relative to `~/.local/share/omarchy-reactor-ai-router/`. Keep runtime binaries and symlinks outside the plugin checkout. The manual developer installation instead stores those directories beside the source.
+Check `reactorctl status`: `accessProfile` is the installation profile, `network.mode` the active access mode, and `loader` the model loader. Verify each expected address after restart. The commands above keep the saved access profile, model and provider settings, and loader choice. A legacy setup without an access profile starts in Local. Marketplace paths for `private/`, `runtime/` and `.venv/` below are relative to `~/.local/share/omarchy-reactor-ai-router/`. Keep runtime binaries and symlinks outside the plugin checkout. The manual developer installation instead stores those directories beside the source.
 
 ## Removal
 
-Stop model requests and downloads first. If the installer created your Agents clone, disable it to restore the built-in panel. If the clone existed before setup, restore your backed-up version. Keep customizations you want before removing any clone.
+Stop model requests and downloads first. Remove any unneeded UFW rules from **VPN → Settings** while the corresponding addresses are still active. Disable any dedicated reverse proxy separately. Run `remove` without installation flags. Back up any Agents customizations you want to keep.
 
 ```bash
 cd ~/.config/omarchy/plugins/alexbic.reactor-ai-router
 python3 -B ops/marketplace.py remove
+```
+
+Continue only after `remove` succeeds. If the Agents clone existed before setup, restore your backup. If the installer created it, switch back to the built-in panel:
+
+```bash
 omarchy plugin disable "$USER.agents"
 omarchy plugin enable omarchy.agents
+```
+
+Finally, remove the plugin checkout:
+
+```bash
 cd ~
 omarchy plugin remove alexbic.reactor-ai-router
 ```
 
-The removal helper stops and disables the matching service and removes its unit and matching command and icon links. The disabled Agents clone, private data, keys, generated media, downloaded weights and model links remain on disk. Review them locally before deleting anything. Never remove a shared model directory or another plugin's files.
+`remove` stops and disables the matching service and removes its unit, matching command and icon links, and its own system Helper (with Polkit approval). It leaves manually installed or third-party components alone. If removal fails, resolve the error before removing the plugin checkout. `remove` does not disable the Agents clone or restore the built-in panel. The clone, private data, keys, generated media, downloaded weights and model links remain on disk. Review them locally before deleting anything. Never remove a shared model directory or another plugin's files.
 
 ## Руководство на русском
 
 Reactor 0.10.0 добавляет в **Omarchy Agents** управление моделями и единый локальный API для Pi и других клиентов. Выберите модель вручную или доверьте выбор AUTO. Проект распространяется по [лицензии MIT](LICENSE).
 
-Для новой установки из каталога выполните [установку](#installation). После `omarchy plugin add` нужен отдельный запуск установщика. По умолчанию Reactor использует текстовые модели Omarchy Local AI. Для GGUF, поиска открытых весов и локальных генераторов при первой установке выберите `install --native`. В этом режиме `autoDevices` при пустом `devices` подбирает правила при запуске пула, без перезаписи настроек на диске. В интерфейсе показываются также устройства, для которых у движка нет подходящего драйвера.
+Встроенная панель Agents должна быть установлена заранее. Если её файлов нет, установщик Reactor остановится до внесения изменений. Используйте установщик только из доверенного источника: контрольные суммы SHA-256 в окне Polkit подтверждают целостность файлов, но не личность автора.
 
-При установке из каталога пути `private/`, `.venv/` и `runtime/` отсчитываются от `~/.local/share/omarchy-reactor-ai-router/`. При ручной установке они отсчитываются от корня проекта. Не совмещайте два варианта. Для удаления версии из каталога см. [Removal](#removal).
+Для новой установки из каталога выполните [команды из раздела Installation](#installation) от обычного пользователя в разблокированном сеансе Omarchy. Требования перечислены в [Requirements](#requirements). После `omarchy plugin add` перейдите в `~/.config/omarchy/plugins/alexbic.reactor-ai-router`. Только из этой копии запускайте `python3 -B ops/marketplace.py check`, затем `python3 -B ops/marketplace.py install`. До первого `install` выберите [загрузчик](#choose-the-model-loader-separately). Для обеих команд выберите один и тот же флаг входящего доступа или не указывайте ни одного:
+
+- **`--local`** — только приложения на этом компьютере. Без Helper, опроса сетевых интерфейсов, настроек VPN и Proxy и управления удалённым API. Локальный адрес и примеры cURL можно копировать.
+- **`--network`** — установщик с вашего согласия в Polkit ставит системный Helper. Сетевой порт сам по себе не открывается. Выберите [VPN-only или HTTPS через обратный прокси](docs/REMOTE_ACCESS.md) либо оставьте режим Local.
+
+**Если установка прервалась.** После отказа в Polkit установщик не повторяет запрос автоматически. Служба Reactor может остаться остановленной. До повтора [проверьте службу и сокеты](ops/ROLLBACK.md#проверка--verification). Чтобы завершить установку, повторите `check` и `install`, явно указав нужный профиль (`--local` или `--network`). Если после неудачного перехода на Network остался Helper этой установки и вы хотите остаться на Local, повторите `install --local` и подтвердите удаление Helper в Polkit.
+
+Без флага при первой установке и при обновлении старой версии без профиля действует **Local**. Дальнейшие обновления сохраняют профиль. Смена профиля сохраняет настройки моделей и провайдеров. Облако, JEV и AUTO настраиваются независимо от входящего доступа. Для [локальной обработки запросов](#локальный-режим-и-конфиденциальность) одного профиля Local недостаточно.
+
+Загрузчик тоже выбирается отдельно. По умолчанию Reactor использует текстовые модели Omarchy Local AI. Для GGUF, поиска открытых весов и локальных генераторов при первой установке [добавьте `--native` к обеим командам](#choose-the-model-loader-separately) с любым профилем. Нужны исполняемые файлы `llama-server` и `llama-swap` в `PATH` или явные пути `--server` и `--swap` в обеих командах. Если `private/config.json` уже есть, эти флаги не меняют загрузчик. В этом режиме `autoDevices` при пустом `devices` подбирает правила при запуске пула, без перезаписи настроек на диске. В интерфейсе показываются также устройства, для которых у движка нет подходящего драйвера.
+
+При установке из каталога пути `private/`, `.venv/` и `runtime/` отсчитываются от `~/.local/share/omarchy-reactor-ai-router/`. При ручной установке они отсчитываются от корня проекта. Не совмещайте два варианта. Для удаления версии из каталога см. [инструкцию по удалению](ops/ROLLBACK.md#удаление-из-каталога--marketplace-removal).
+
+**Старая версия слушает LAN-адрес или `0.0.0.0`?** До обновления [отключите доступ прежней установленной командой, остановите свою службу и проверьте старый порт](ops/ROLLBACK.md#legacy-lan). Обновление исходников и `check` не останавливают прежнюю службу. При отказе установки снова проверьте порт. Новая панель не доказывает, что он закрыт.
+
+Для [обновления из каталога](#updates), в том числе с `--native`, дождитесь окончания запросов и загрузок, обновите плагин и снова выполните `check` и `install` без флагов. При ошибке остановитесь. В профиле Network понадобится подтверждение Polkit. После штатного перезапуска сетевой доступ может восстановиться. Чтобы оставить его закрытым в профиле Network, до обновления [проверьте правила UFW](ops/ROLLBACK.md#сначала-проверьте-сеть--check-remote-access-first) и выполните `reactorctl network-off`. После запуска проверьте `reactorctl status`: `accessProfile` — профиль установки, `network.mode` — режим доступа, `loader` — загрузчик, а верхнее поле `mode` — выбор модели.
 
 - [Подготовка службы](#подготовка-службы) и [установка панели](#установка-и-обновление-интерфейса)
 - [Управление моделями](#управление-моделями), [поиск GGUF](#поиск-на-hugging-face) и [медиамодели](#локальные-медиамодели)
 - [Локальный режим](#локальный-режим-и-конфиденциальность), [JEV](#jev-и-резервный-выбор) и [выбор модели](#выбор-модели)
-- [API для приложений](#подключение-локальных-приложений), [Responses API](#responses-api) и [переход с Docker](ops/ROLLBACK.md)
+- [API для приложений](#подключение-локальных-приложений), [удалённый доступ через VPN или HTTPS](docs/REMOTE_ACCESS.md), [Responses API](#responses-api) и [переход с Docker](ops/ROLLBACK.md#переход-с-docker--migrating-from-docker)
 
 ## Подготовка службы
 
-Этот раздел предназначен для отдельной ручной установки из исходников. Для установки из каталога он не нужен.
+**Только для отдельной ручной копии исходников.** Ниже описана подготовка пользовательской службы без `ops/marketplace.py`. Этот установщик не работает в ручной копии и не заменяет чужую службу или `reactorctl`. Для штатной установки из каталога пропустите раздел: службу и панель настроит `install`.
 
-Если служба уже настроена, см. [обновление нативной установки](ops/ROLLBACK.md). Для первой установки понадобятся Omarchy с Agents, Pi, Python 3.11 или новее с venv и pip, а для нативного пула — совместимые исполняемые файлы `llama-server` и `llama-swap`. Установщик панели не устанавливает движки и не создаёт конфигурацию службы.
+**Manual setup (not Marketplace `--native`).** In a fresh checkout at the path used by the [user unit](ops/omarchy-reactor-ai-router.service), run the blocks below in order. Stop on error or if a service or link belongs to another installation. After creating the environment, copy the [CPU example](examples/config.cpu.json) to `private/config.json` with mode `0600` and set `server`, `swap`, `weights` and `file` for your own engines and GGUF. Create the two keys, check the panel, install the unit, wait for startup and verify the model ID before [installing the panel](#установка-и-обновление-интерфейса). This setup defaults to Local; the panel installer does not install the Helper or select Network. For an existing checkout use [manual updates](ops/ROLLBACK.md#обновление-нативной-установки).
 
-Для новой установки используйте каталог из [пользовательского юнита systemd](ops/omarchy-reactor-ai-router.service).
+Если служба уже настроена, см. [обновление нативной установки](ops/ROLLBACK.md#обновление-нативной-установки). Для первой установки понадобятся Omarchy с Agents, Pi, Python 3.11 или новее с venv и pip, а для нативного пула — совместимые исполняемые файлы `llama-server` и `llama-swap`. Установщик панели не ставит ни движки, ни Helper. Конфигурацию службы нужно создать отдельно. Без `private/access-profile` служба запускается в Local. Ни Helper, ни `private/network.json` сами по себе не включают Network.
+
+Для новой установки используйте каталог из [пользовательского юнита systemd](ops/omarchy-reactor-ai-router.service). Сначала убедитесь, что ссылка `~/.local/bin/reactorctl` и юнит не принадлежат другой установке. При любой ошибке остановитесь.
 
 ```bash
 git clone https://github.com/alexbic/omarchy-reactor-ai-router.git ~/Projects/omarchy-reactor-ai-router
@@ -112,7 +195,7 @@ ln -s "$PWD/reactorctl" ~/.local/bin/reactorctl
 
 Если ссылка или файл `~/.local/bin/reactorctl` уже существует, проверьте его назначение перед обновлением. Добавьте `~/.local/bin` в PATH, если команда недоступна в терминале.
 
-Создайте `private/config.json` по [примеру для CPU](examples/config.cpu.json). Замените пути к обоим движкам и каталогу весов. Поле `file` задаёт путь к существующему GGUF относительно `weights`. Для первой проверки выберите модель, которая помещается в оперативную память. В примере один участник AUTO с контекстом 8192 токена и без инструментов. Для GPU дополнительно нужны правила сопоставления в `devices`.
+В новой копии создайте `private/config.json` по [примеру для CPU](examples/config.cpu.json): `install -m 600 examples/config.cpu.json private/config.json`. Не перезаписывайте существующую конфигурацию. Замените пути к обоим движкам и каталогу весов. Поле `file` задаёт путь к существующему GGUF относительно `weights`. Для первой проверки выберите модель, которая помещается в оперативную память. В примере один участник AUTO с контекстом 8192 токена и без инструментов. Для GPU дополнительно нужны правила сопоставления в `devices`.
 
 Службе нужны два разных локальных ключа длиной не менее 32 символов. Следующая команда создаёт только отсутствующие файлы и не печатает их содержимое. Существующие ключи сохраните.
 
@@ -129,16 +212,22 @@ ln -s "$PWD/reactorctl" ~/.local/bin/reactorctl
 )
 ```
 
-После подготовки файлов установите юнит и проверьте каталог. При другом расположении проекта сначала измените пути в копии юнита.
+После подготовки файлов проверьте совместимость панели и установите юнит. При другом расположении проекта сначала измените пути в копии юнита.
 
 ```bash
+python3 -B ops/agents_panel.py check
 install -m 644 ops/omarchy-reactor-ai-router.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now omarchy-reactor-ai-router.service
+```
+
+Дождитесь готовности службы и проверьте каталог:
+
+```bash
 reactorctl models
 ```
 
-Если виден только `auto`, проверьте наличие файла модели и выбранное устройство. Когда появится профиль, переходите к установке панели.
+Если виден только `auto`, проверьте наличие файла модели и выбранное устройство. Когда появится профиль, переходите к [установке панели](#установка-и-обновление-интерфейса).
 
 ## Как пользоваться
 
@@ -186,18 +275,20 @@ Pi читает каталог при запуске. После обновле�
 
 ### Установка и обновление интерфейса
 
-Выполните из корня проекта в разблокированном сеансе Omarchy. Требуются установленный Pi, работающая служба Reactor и исполняемый файл `~/.local/bin/reactorctl`. Команда `check` проверяет совместимость без изменений. Для установки обеих частей интерфейса достаточно одной команды `install`.
+Только для ручной установки: выполните из корня проекта в разблокированном сеансе Omarchy. При установке из каталога этот шаг выполняется автоматически. Требуются установленный Pi, работающая служба Reactor и исполняемый файл `~/.local/bin/reactorctl`. Команда `check` проверяет совместимость без изменений. Для установки обеих частей интерфейса достаточно одной команды `install`.
 
 ```bash
-python3 ops/agents_panel.py check
-python3 ops/agents_panel.py install
+python3 -B ops/agents_panel.py check
+python3 -B ops/agents_panel.py install
 ```
 
-Установщик включает панель настроек, создаёт или обновляет пользовательскую копию Agents через механизм `omarchy plugin clone` и возвращает скрытую строку Reactor. При миграции он сохраняет прежний виджет в `~/.config/omarchy/reactor-backup-*/`. При изменении кода интерфейса установщик перезапускает оболочку. Если Agents выключен, копия занимает место на панели автоматически. Если файлов встроенного Agents нет, установщик запрашивает установку или восстановление пакета `omarchy` через pacman. Копирование одной папки `plugin/` не подключает действия в Agents.
+Если файлов встроенной панели Agents нет, установщик останавливается до внесения изменений. Если панель установлена, но выключена, пользовательская копия занимает её место автоматически.
+
+Установщик включает панель настроек, создаёт или обновляет пользовательскую копию Agents через механизм `omarchy plugin clone` и возвращает скрытую строку Reactor. При миграции он сохраняет прежний виджет в `~/.config/omarchy/reactor-backup-*/`. При изменении кода интерфейса установщик перезапускает оболочку. Копирование одной папки `plugin/` не подключает действия в Agents.
 
 В Omarchy Agents монохромный значок Reactor занимает ту же ячейку, что и у соседних агентов. Цвет меняется вместе с фоном панели по тем же правилам, что у Codex и Local AI. В настройках значок принимает цвет заголовка. Все три SVG находятся в `plugin/assets/`. Установщик регистрирует основной и монохромный значки для окна Pi в `$XDG_DATA_HOME/icons/hicolor/scalable/apps/` (по умолчанию `~/.local/share/icons/hicolor/scalable/apps/`) под именами `org.omarchy.reactor` и `org.omarchy.reactor-symbolic`.
 
-Пользовательская копия `~/.config/omarchy/plugins/$USER.agents` сохраняется при обновлениях системы. Для возврата к системной панели выполните `omarchy plugin disable "$USER.agents"`. Копия останется на диске. Системная панель показывает статус Reactor без наших кнопок. При изменениях исходного кода Omarchy снова выполните `check` перед обновлением. Установщик останавливается при неизвестных изменениях в заменяемых файлах.
+Пользовательская копия `~/.config/omarchy/plugins/$USER.agents` сохраняется при обновлениях системы. Для возврата к системной панели [восстановите Agents](ops/ROLLBACK.md#возврат-панели--restore-agents). Копия останется на диске. Системная панель показывает статус Reactor без наших кнопок. При изменениях исходного кода Omarchy снова выполните `check` перед обновлением. Установщик останавливается при неизвестных изменениях в заменяемых файлах.
 
 ## Папка Reactor и внешние GGUF
 
@@ -251,9 +342,13 @@ reactorctl source-folder ~/.models
 
 Для прямого открытия настроек из командной строки используйте `omarchy-shell shell summon alexbic.reactor-ai-router '{}'`.
 
-Нажмите на адрес API, чтобы его скопировать. Значок слева переключает локальный и сетевой режимы. При включении сетевого доступа справа в строке адреса появляется стрелка выбора IP, а ниже — маска токена, глаз и кнопки копирования и замены.
+В профиле **Local** можно скопировать локальный адрес API или пример cURL. В профиле **Network** строка **Доступ** показывает действующий режим. Переключение вкладок **Локально**, **VPN** и **Reverse Proxy** меняет только вид панели. Для выбранного адреса нажмите **Копировать** или **cURL**. Если активны несколько VPN-адресов, выберите нужный в поле **VPN-адрес**. Для прокси используйте внешний HTTPS-адрес.
 
-В разделе **cURL** выберите список моделей (GET) или запрос к чату (POST). Для чата задайте локальную модель или AUTO, текст и при необходимости включите потоковый ответ SSE. Выбор влияет только на пример. Кнопка **Скопировать команду** помещает команду в буфер, запуск происходит в вашем терминале. Локальная команда работает без токена. Для сетевого адреса задайте на клиенте переменную окружения `REACTOR_TOKEN` с сетевым токеном. В самой команде нет значений ключей. Текст запроса входит в команду и может сохраниться в истории терминала.
+Все локальные и облачные исполнители настраиваются независимо от входящего доступа. Выбор адреса не меняет права клиента. Как включить или отключить доступ для других устройств, см. в разделе [Внешние клиенты](#внешние-клиенты).
+
+В разделе **cURL** выберите список моделей (GET) или запрос к чату (POST). Для чата задайте локальную модель или AUTO, текст и при необходимости включите потоковый ответ SSE. Выбор влияет только на пример. Кнопка **Скопировать команду** помещает команду в буфер, запуск происходит в вашем терминале. Локальная команда работает без токена. Текст запроса может сохраниться в истории терминала. Не вставляйте в команду секреты, в том числе сетевой токен.
+
+Для скопированных команд нужен curl 7.76.0+ для локального GET, 7.82.0+ для локального POST (`--json`) и **8.3.0+ для VPN или HTTPS** (`--variable`, `--expand-header`). Для сети задайте `REACTOR_TOKEN` [на клиенте](docs/REMOTE_ACCESS.md#curl-на-клиенте). Если выбранный адрес исчез, укажите действующий адрес заново. Панель не добавляет `X-Reactor-Local-Only: 1`: для обработки без JEV и облака добавьте `-H 'X-Reactor-Local-Only: 1'` к каждому запросу чата.
 
 Первая строка списка **AUTO** показывает количество участников и общее число профилей. Нажмите на название, чтобы выбрать автоматический режим. В разделе **Настроить** видны только модели с включённым AUTO. Кнопка с приоритетом открывает правила модели.
 
@@ -261,7 +356,7 @@ reactorctl source-folder ~/.models
 
 В общем списке нажатие на название модели выбирает её вручную. Кнопка **AUTO 83 ›** или **Вручную ›** справа открывает редактор. Включите компактный переключатель **AUTO** справа от названия модели, чтобы открыть описание для JEV и правила выбора. Заполните описание, выберите типы задач и сохраните. Счётчик над описанием показывает длину сохраняемого текста. Когда остаётся 32 символа или меньше, счётчик и рамка меняют цвет. При 320 символах описание можно сохранить. При превышении лимита редактор показывает, сколько символов нужно убрать, и сохраняет весь черновик в поле до исправления. Выключение AUTO сохраняет прежние правила и описание для повторного включения. Можно настроить приоритет от 0 до 100 и ключевые слова через запятую. Сброс возвращает значения из конфигурации профиля. Правки хранятся в `private/auto.json`.
 
-Описания видны в списке AUTO и в редакторе при включённом AUTO. Для переноса из llama-swap запустите `.venv/bin/python ops/import_descriptions.py /путь/к/config.yaml`. Проверьте список и добавьте `--apply` для записи. Импорт читает только поле `models.<id>.description` у совпавших ID, сохраняет флаги ручного выбора и пропускает отредактированные профили. После импорта перезапустите службу при отсутствии активных запросов.
+Описания видны в списке AUTO и в редакторе при включённом AUTO. Для переноса из llama-swap в список `models` нативной конфигурации запустите из корня ручной установки `.venv/bin/python ops/import_descriptions.py /путь/к/config.yaml`. Для нативного загрузчика из каталога запускайте скрипт из копии плагина через `~/.local/share/omarchy-reactor-ai-router/.venv/bin/python`. Скрипт не предназначен для `loader=omarchy` без `models`. Проверьте список и добавьте `--apply` для записи. Импорт читает только поле `models.<id>.description` у совпавших ID, сохраняет флаги ручного выбора и пропускает отредактированные профили. После импорта перезапустите службу при отсутствии активных запросов.
 
 AUTO определяет задачу по последней реплике пользователя. Затем проверяет допуск профилей, возможность вызвать инструменты, объём контекста и доступность памяти. При резервном выборе совпадение по ключевым словам имеет преимущество перед приоритетом. Сравнение идёт по подстроке без учёта регистра. При равном приоритете учитываются уже загруженные модели, а для коротких запросов также CPU и iGPU. Ручной выбор по ID не зависит от допуска к AUTO.
 
@@ -385,17 +480,32 @@ runtime/media-venv/bin/python -I -c 'from diffusers import StableVideoDiffusionP
 
 ## Внешние клиенты
 
-По умолчанию работает только локальный API, нажатие на URL копирует адрес. Значок слева включает сетевой порт `19482` (параметр `networkPort`) на последнем выбранном IP. Повторное нажатие закрывает порт и запоминает IP в `private/network.json`. Если адрес ещё не сохранён, действует `0.0.0.0` на всех IPv4-интерфейсах, включая VPN и виртуальные сети.
+Только в профиле установки **Network** можно выбрать, как подключатся другие устройства. Сразу после перехода на Network действует режим **Local** (`127.0.0.1:19480`). Старые настройки сети не открывают порт. Для удалённого клиента выберите один вариант:
 
-Только в сетевом режиме справа в строке URL появляется стрелка. Список содержит `0.0.0.0` и IPv4-адреса физических проводных интерфейсов и bond. Фильтр списка не ограничивает доступ при привязке ко всем интерфейсам. Вариант **Ввести IPv4 вручную** позволяет указать другой адрес этого компьютера. Enter применяет адрес, Esc отменяет ввод. Если сохранённый IP недоступен, порт остаётся закрытым до выбора доступного IP.
+- **VPN-only** — до 16 подтверждённых пар «интерфейс и IPv4- или IPv6-адрес» одновременно. Выберите пары из `reactorctl network-info`. Команда `reactorctl network-add vpn:<name>:<ip>` добавляет одну пару из Local или VPN-only, а `reactorctl network-remove vpn:<name>:<ip>` удаляет только её. При потере пары остальные продолжают работать. После удаления или потери последней пары остаётся Local. Новые и вернувшиеся адреса нужно добавить явно.
+- **HTTPS (Proxy)** — администратор настраивает nginx или Caddy и сертификаты на том же узле. Прокси завершает TLS и направляет `/v1/` на `127.0.0.1:19482`. Не используйте для этого локальный API `19480`. Proxy и VPN-only нельзя совмещать.
 
-В режиме `0.0.0.0` при копировании Reactor подставляет первый доступный IP Ethernet или bond. Наведите курсор на URL, чтобы увидеть адрес для клиента.
+Если UFW уже включён и его конфигурация доступна для чтения, в **VPN → Настройки** для активного IPv4-адреса в подключённой частной подсети можно добавить или удалить [постоянное правило UFW](docs/REMOTE_ACCESS.md#правило-ufw-для-vpn). Если активных пар несколько, настраивайте их по одной. Правило разрешает TCP из подключённой частной подсети через этот интерфейс на конкретный VPN-адрес и порт API. Каждое действие требует подтверждения в панели и разрешения Polkit. Reactor не включает UFW и меняет только своё правило при точном совпадении параметров. Чужие и неоднозначные правила, IPv6 и сложные случаи оставьте администратору.
 
-При первом включении сети Reactor создаёт токен. Глаз показывает его на 15 секунд, повторное нажатие сразу скрывает. **Копировать** передаёт токен через stdin в `wl-copy --sensitive`. **Пересоздать** требует подтверждения и блокирует старый токен для новых запросов. Статус содержит только последние шесть символов. Клиент передаёт токен в заголовке `Authorization: Bearer <токен>`. На сетевом порту этот токен обязателен даже при обращении с того же компьютера. Сетевой токен разрешает только локальных исполнителей. На выбор в AUTO распространяется общий переключатель JEV. Управление службой остаётся на Unix-сокете.
+Статус **Правило сохранено** не подтверждает доступ с другого устройства. Если правило больше не нужно, **удалите его до отключения VPN, смены режима или удаления Reactor**. Эти действия не удаляют правило.
 
-**HTTP не шифрует запросы и токен.** Используйте защищённый VPN с привязкой к его IP или TLS-прокси. Не публикуйте HTTP-порт в интернете. См. [защиту Bearer-токенов в RFC 6750](https://www.rfc-editor.org/rfc/rfc6750#section-5.2). Reactor не меняет межсетевой экран и проброс портов.
+`reactorctl network-on vpn:<name>:<ip>` заменяет весь выбор. Чтобы временно закрыть удалённый доступ, выберите **Локально → Отключить сетевой доступ** или выполните `reactorctl network-off`. Профиль Network и Helper останутся. Чтобы перейти на профиль **Local**, выполните `check --local` и `install --local` из [раздела установки](#installation). Установщик снимет сетевые привязки и с подтверждением Polkit удалит только свой Helper. При следующем переходе на Network доступ придётся настроить заново.
 
-Для Omarchy есть отдельный ключ `private/pair.key`, каталог `/local-ai/models.json` и Chat по пути `/local-ai/{recipe}/v1/chat/completions`. Этот ключ допускает только локальные модели. Его нельзя использовать для административного IPC или облака. Включение стандартного `omarchy models pair` требует отдельно согласованного DNS-имени и доверенного HTTPS на 443. В локальной установке Pi запускается с временным расширением через `reactorctl chat` или `reactorctl agent`. Глобальные настройки провайдеров Pi не перезаписываются.
+Физические устройства учитываются в общем числе интерфейсов, но прямой доступ по LAN и привязка ко всем адресам запрещены. Для подтверждения ZeroTier нужен [systemd Helper](docs/REMOTE_ACCESS.md#linux-systemd-helper), для проверки нативного WireGuard — нет. Reactor работает без прав root.
+
+**ZeroTier.** В Linux служба ZeroTier может работать от отдельного пользователя `zerotier-one`. При сбое прямого вызова CLI Helper может использовать [сокет `reactor-zt-status.socket` только для root](docs/REMOTE_ACCESS.md#если-интерфейса-нет-в-списке). Отказ сети в ответе CLI не перепроверяется через сокет. Режим моста не поддерживается. Reactor предлагает только подтверждённые устройства. Не копируйте токен ZeroTier и не меняйте права доступа к его файлу.
+
+**Tailscale (TUN) и NetBird (Userspace).** Одного статуса CLI недостаточно ни с Helper, ни без него. На локальном Unix-сокете провайдера должен отвечать демон с UID 0. Имя интерфейса должно совпадать с указанным в `/proc` для дескриптора TUN этого демона. Эта проверка не касается нативного WireGuard и TAP ZeroTier.
+
+Изолированный Helper работает без capabilities, поэтому Linux может запретить ему читать данные более привилегированного демона в `/proc`. Статус `ready` подтверждает получение корректного снимка, а не проверку TUN. Reactor не предлагает неподтверждённые пары и закрывает доступ по ним. Не расширяйте права Helper и не ослабляйте изоляцию.
+
+Reactor периодически проверяет локальное состояние, а не доступность удалённого узла. Возраст снимка Helper может достигать 4 секунд, поэтому потеря IP не всегда видна сразу.
+
+Для всех сетевых адресов действует один общий Bearer-токен. Он нужен даже для запроса каталога. На активной вкладке **VPN** или **Reverse Proxy** откройте **Настройки** и нажмите **Копировать** рядом с токеном. После `reactorctl network-rotate` обновите токен у всех удалённых клиентов. Он разрешает только локальных исполнителей. На AUTO действует общий переключатель JEV. Управление остаётся на Unix-сокете.
+
+[Команды, установка и отключение Helper, примеры nginx и Caddy, сертификаты и проверка двух VPN-сетей](docs/REMOTE_ACCESS.md)
+
+Для Omarchy есть отдельный ключ `private/pair.key`. Только на локальном API `127.0.0.1:19480` доступны каталог `/local-ai/models.json` и Chat по пути `/local-ai/{recipe}/v1/chat/completions`. Ключ сопряжения допускает только локальные модели. Его нельзя использовать для административного IPC или облака. Сетевой API `19482` не публикует `/local-ai/`: настройка HTTPS по этой инструкции не включает `omarchy models pair`. Не пробрасывайте локальный порт. В локальной установке Pi запускается с временным расширением через `reactorctl chat` или `reactorctl agent`. Глобальные настройки провайдеров Pi не перезаписываются.
 
 ## Размещение и обслуживание
 
@@ -416,7 +526,7 @@ journalctl --user -u omarchy-reactor-ai-router.service -n 30
 systemctl --user restart omarchy-reactor-ai-router.service
 ```
 
-Временные файлы службы живут в `$XDG_RUNTIME_DIR/omarchy-reactor-ai-router`. Изолированный управляющий сокет доступен только пользователю. Все приложения данного пользователя входят в одну область доверия. Служба локального доступа не предназначена для нескольких независимых клиентов с разными правами. По умолчанию используется `loader=native`. Дополнительные модели Omarchy можно подключать одновременно с каталогом llama-swap. Запуск выполняется штатной командой `omarchy-local-ai start` в отдельной пользовательской задаче systemd. Пока идёт запрос, `omarchy-local-ai hold` удерживает модель. При нехватке видеопамяти Reactor ищет простаивающую модель на том же устройстве. Встроенные профили переключаются группами llama-swap. Для перехода между llama-swap и Omarchy нужна однозначная привязка к дискретной карте и измеримый объём памяти. Reactor учитывает только подключённые профили. Для Omarchy он проверяет активные запросы, удержания, сетевых клиентов и использует адресную команду `omarchy-local-ai stop --unless-used <id>`. В обратном направлении выгружается конкретная модель через API llama-swap. Освобождение памяти проверяется до запуска. Процессы сторонних приложений принудительно не завершаются.
+Временные файлы службы живут в `$XDG_RUNTIME_DIR/omarchy-reactor-ai-router`. Изолированный управляющий сокет доступен только пользователю. Все приложения данного пользователя входят в одну область доверия. Служба локального доступа не предназначена для нескольких независимых клиентов с разными правами. При установке из каталога по умолчанию используется `loader=omarchy`, с `--native` — `loader=native`. Дополнительные модели Omarchy можно подключать одновременно с каталогом llama-swap. Запуск выполняется штатной командой `omarchy-local-ai start` в отдельной пользовательской задаче systemd. Пока идёт запрос, `omarchy-local-ai hold` удерживает модель. При нехватке видеопамяти Reactor ищет простаивающую модель на том же устройстве. Встроенные профили переключаются группами llama-swap. Для перехода между llama-swap и Omarchy нужна однозначная привязка к дискретной карте и измеримый объём памяти. Reactor учитывает только подключённые профили. Для Omarchy он проверяет активные запросы, удержания, сетевых клиентов и использует адресную команду `omarchy-local-ai stop --unless-used <id>`. В обратном направлении выгружается конкретная модель через API llama-swap. Освобождение памяти проверяется до запуска. Процессы сторонних приложений принудительно не завершаются.
 
 Reactor определяет задачу и выбирает исполнителя на сервере. При одинаковых правах, доступных моделях, контексте и решении JEV выбор не зависит от интерфейса и названий инструментов записи. Обычный запрос логотипа обрабатывается как векторная графика и код. Явная просьба сохранить файл предполагает использование инструментов. Если выбранный профиль и клиент поддерживают функции, модель может запросить запись файла у клиента. Иначе она возвращает SVG в ответе. Сам Reactor не запускает команды клиента. Обязательный вызов функции сохраняется, а результаты текущего вызова получает тот же исполнитель. Завершённые вызовы не ограничивают следующую задачу и не передаются облачному исполнителю. Для генерации изображения или видео AUTO сначала проверяет подходящие локальные медиапрофили. Обязательный вызов клиентского инструмента сохраняет приоритет. Если нужного профиля нет, Reactor может использовать функцию клиента `generate_image` или `generate_video`. Если нет и такой возможности, текстовая модель готовит промпт или раскадровку с явной пометкой. Просьба написать промпт сама по себе не запускает генератор. Отдельного маршрута `/v1/images/generations` нет.
 
@@ -428,11 +538,11 @@ Reactor определяет задачу и выбирает исполните
 cd ~/Projects/omarchy-reactor-ai-router
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests
 node tests/view.mjs
-python3 ops/agents_panel.py check
+python3 -B ops/agents_panel.py check
 ```
 
-После установки команда `reactorctl check-pi` проверяет интеграцию с Pi. Сценарий `tests/live.py` запускает реальные модели и рассчитан на определённый набор профилей. Он передаёт `X-Reactor-Local-Only: 1` при каждой генерации и проверяет этот заголовок в ответе. Перед запуском сверьте ожидаемые ID и правила AUTO, затем отключите облачных исполнителей. Для `tests/live_network.py` требуется отдельное сетевое пространство имён, указанное в начале файла.
+После установки команда `reactorctl check-pi` проверяет интеграцию с Pi. Сценарий `tests/live.py` запускает реальные модели и рассчитан на определённый набор профилей. Он передаёт `X-Reactor-Local-Only: 1` при каждой генерации и проверяет этот заголовок в ответе. Перед запуском сверьте ожидаемые ID и правила AUTO, затем отключите облачных исполнителей. [Проверки удалённого доступа](docs/REMOTE_ACCESS.md#проверка-на-стенде) рассчитаны на изолированный стенд.
 
 Управление выполняется через Omarchy Agents. Встроенного веб-интерфейса и сервера mTLS нет. Возможности инструментов зависят от клиента и модели.
 
-[Переход с Docker и восстановление нативной установки](ops/ROLLBACK.md)
+[Обновление, откат и удаление Reactor](ops/ROLLBACK.md)

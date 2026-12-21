@@ -1,12 +1,13 @@
 """Reactor. Separate loopback inference and private Unix administration."""
 import asyncio
 from collections import defaultdict
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 import hmac
 import json
 import os
 import secrets
 import signal
+import threading
 import time
 import aiohttp
 from aiohttp import web
@@ -16,8 +17,8 @@ from .sources import Sources
 from .storage import Library, source_label
 from .management import local_batch, parse_batch
 from .weights import Downloads
-from .access import Tokens
-from .network import EXTERNAL, Network, interfaces
+from .access import Tokens, read_profile
+from .network import EXTERNAL, Network
 from .room import Room
 from .agents import AgentLine
 from .catalog import catalog, route_label
@@ -57,8 +58,24 @@ def mark_brief(result,notice,seen):
             seen.add(index)
 
 
+_revision_lock=threading.Lock()
+_last_snapshot_revision=0
+
+
+def _snapshot_revision():
+    # Clock ticks can repeat; keep the process-wide order exact in JavaScript.
+    global _last_snapshot_revision
+    with _revision_lock:
+        _last_snapshot_revision=max(time.monotonic_ns(),_last_snapshot_revision+1)
+        return str(_last_snapshot_revision)
+
+
 class Reactor:
     def __init__(self,cfg):
+        try:
+            self.access_profile=read_profile(PRIVATE)
+        except (OSError, ValueError):
+            self.access_profile='local'
         self.agents=AgentLine()
         self.session=None
         self.pool=Pool(cfg)
@@ -75,7 +92,11 @@ class Reactor:
         self.keys={k:(PRIVATE/(k+'.key')).read_text().strip() for k in ('api','pair')}
         if any(len(k)<32 for k in self.keys.values()) or len(set(self.keys.values()))!=2:
             raise ValueError('bad keys')
-        self.network=Network(PRIVATE/'network.json',self.keys['api'],cfg.get('networkPort',19482))
+        self._removal_pending=False
+        self._stopping=False
+        self.network=Network(PRIVATE/'network.json',self.keys['api'],cfg.get('networkPort',19482),
+                             enabled=self.access_profile=='network',on_loss=self._publish_removal,
+                             on_activate=self._publish_activation)
         self.network.configure(self.models,self.chat,errors,self.artifact)
         self.cloud='off'
         self.profile=None
@@ -103,9 +124,12 @@ class Reactor:
         self.jev_enabled=enabled
 
     def authorize(self,req):
-        header=req.headers.get('Authorization','').encode()
         if isinstance(req,web.Request) and req.app.get(EXTERNAL):
-            return self.network.authorize(req,header)
+            values=req.headers.getall('Authorization',())
+            if len(values)!=1:
+                raise Rejected('unauthorized',401)
+            return self.network.authorize(req,values[0].encode())
+        header=req.headers.get('Authorization','').encode()
         # Only the loopback inference listener accepts requests without a key.
         # Never infer local access from a forwarded address or a Host header alone.
         if ('Authorization' not in req.headers and req.path.startswith('/v1/')
@@ -178,18 +202,39 @@ class Reactor:
 
     def snapshot(self):
         rows=self.rows()
-        return dict(schema=1,port=self.port,started=self.started,version='0.10.0',agentsPublished=not self.agents.failed,tokens=list(self.tokens.items),
+        return dict(schema=1,accessProfile=self.access_profile,port=self.port,started=self.started,
+                    version='0.10.0',agentsPublished=not self.agents.failed,tokens=list(self.tokens.items),
                     jev=self.jev.status(),jevEnabled=self.jev_enabled,generation=self.generation,mode=self.selected,
                     download=self.downloads.status,cloud=self.cloud,loader='omarchy' if self.pool.omarchy else 'native',
                     models=self.profiles(rows),
                     skipped=list(self.pool.skipped),gpus=gpus(),devices=self.devices,network=self.network.status(),last=self.last,
                     active=[dict(id=k,model=v[0]) for k,v in self.active.items()],
-                    total=self.count)
+                    total=self.count,snapshotRevision=_snapshot_revision())
 
-    def publish(self):
+    def _publish_activation(self):
+        if self._stopping:
+            raise Rejected('busy',409)
+        return self.publish()
+
+    def _publish_removal(self):
+        # Revocation is final. Retry only the status write, never the change.
+        self._removal_pending=True
+        self.publish()
+
+    def publish(self,*,retry_removal=False):
+        if self._stopping:
+            return
         snapshot=self.snapshot()
         snapshot['agentsPublished']=self.agents.publish(snapshot)
-        atomic(RUN/'status.json',json.dumps(snapshot))
+        data=json.dumps(snapshot)
+        try:
+            atomic(RUN/'status.json',data)
+        except OSError:
+            if retry_removal and self._removal_pending:
+                return  # Keep the removal pending for the next idle tick.
+            raise
+        self._removal_pending=False
+        return snapshot
 
     async def relink(self,op,name):
         try:
@@ -242,9 +287,11 @@ class Reactor:
             await self.refresh_devices()
             return web.json_response(self.snapshot())
         data=await req.json()
+        op=data.get('action') if isinstance(data,dict) else None
+        if isinstance(op,str) and op.startswith('network-'):
+            self.network.require_enabled()
         if not isinstance(data,dict) or data.get('generation')!=self.generation:
             raise Rejected('refresh',409)
-        op=data.get('action')
         name=data.get('value','')
         if self.reloading:
             raise Rejected('busy',409)
@@ -255,15 +302,21 @@ class Reactor:
         if not isinstance(name,str):
             raise Rejected('bad_value')
         if op=='network-info':
-            return web.json_response(dict(interfaces=await asyncio.to_thread(interfaces)))
+            from .tunnels import inventory
+            return web.json_response(await asyncio.to_thread(inventory))
         if op=='network-read':
             if not self.network.runner:
                 raise Rejected('network_disabled',403)
             return web.json_response(dict(token=self.network.token()))
-        if op in ('network-on','network-off','network-rotate'):
-            await asyncio.shield(self.network.change(op,name))
-            self.publish()
-            return web.json_response(self.snapshot())
+        if op in ('network-on','network-add','network-remove','network-off','network-rotate'):
+            async def change_network():
+                snapshot=await self.network.change(op,name)
+                # Activations publish under the lock; removals publish before drain.
+                if op=='network-rotate':
+                    snapshot=self.publish()
+                return snapshot
+            snapshot=await asyncio.shield(change_network())
+            return web.json_response(snapshot if snapshot is not None else self.snapshot())
         if op=='source-hub':
             if self.pool.omarchy or 'weights' not in self.pool.config:
                 raise Rejected('invalid_directory')
@@ -676,11 +729,12 @@ class Reactor:
             self.publish()
 
     async def serve(self):
+        self._stopping=False
         stop=asyncio.Event()
         for sig in (signal.SIGTERM,signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(sig,stop.set)
         timeout=aiohttp.ClientTimeout(total=550,sock_connect=6)
-        async with aiohttp.ClientSession(timeout=timeout,trust_env=False,
+        async with AsyncExitStack() as shutdown, aiohttp.ClientSession(timeout=timeout,trust_env=False,
                     cookie_jar=aiohttp.DummyCookieJar(),read_bufsize=2**20) as self.session:
             runners=[]
             try:
@@ -713,7 +767,9 @@ class Reactor:
                         await web.UnixSite(runner,str(RUN/'control.sock')).start()
                 await self.network.load()
                 await self.refresh_devices()
-                self.publish()
+                # A surviving listener already published during activation.
+                # Without one, the initial status write must succeed.
+                self.publish(retry_removal=self.network.runner is not None)
                 print('Reactor ready',len(self.pool.rows),'profiles',flush=True)
                 while not stop.is_set():
                     try:
@@ -724,16 +780,18 @@ class Reactor:
                         stale=[k for k,v in self.warm.items() if v[1]<time.monotonic()]
                         for k in stale:
                             self.warm.pop(k,None)
-                        if stale or self.active or self.agents.failed:
-                            self.publish()
+                        if self._removal_pending or stale or self.active or self.agents.failed:
+                            self.publish(retry_removal=True)
             finally:
+                self._stopping=True
                 await self.downloads.stop()
                 for runner in reversed(runners):
                     await runner.cleanup()
                 if self.reloading:
                     await asyncio.gather(self.reload_task,return_exceptions=True)
+                # Defer restart permission until even the client session closed cleanly.
                 async with self.network.lock:
-                    await self.network.stop()
+                    await shutdown.enter_async_context(self.network.shutdown())
                 self.agents.publish(None)
                 await self.pool.stop()
                 for filename in ['status.json','control.sock','worker.key']:

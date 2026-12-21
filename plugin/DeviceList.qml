@@ -8,6 +8,7 @@ Item {
   id: panel
   required property var devices
   required property var tr
+  required property var plainTip
   required property real maxHeight
   readonly property color ink: Commons.Color.popups.text
   readonly property color accent: Commons.Color.accent
@@ -30,6 +31,21 @@ Item {
     verticalAlignment: Text.AlignVCenter
   }
 
+  component DeviceName: Caption {
+    id: nameLabel
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+    MouseArea {
+      id: nameHover
+      anchors.fill: parent
+      hoverEnabled: true
+      acceptedButtons: Qt.NoButton
+      PanelToolTip {
+        visible: nameHover.containsMouse && nameLabel.truncated
+        text: panel.plainTip(nameLabel.text)
+      }
+    }
+  }
   Flickable {
     id: area
     anchors.fill: parent
@@ -41,7 +57,7 @@ Item {
       id: cards
       x: area.interactive ? Style.space(16) : 0
       width: panel.width - x
-      spacing: Style.space(10)
+      spacing: Style.space(8)
       Repeater {
         model: panel.devices
         delegate: ColumnLayout {
@@ -53,7 +69,7 @@ Item {
           readonly property real ratio: device.total ? Math.min(1,device.used/device.total) : 0
           readonly property real attributed: workers.reduce((sum,m) => sum + (m.used || 0),0)
           Layout.fillWidth: true
-          spacing: Style.space(4)
+          spacing: Style.space(3)
           RowLayout {
             Layout.fillWidth: true
             spacing: Style.space(7)
@@ -63,12 +79,7 @@ Item {
               font.bold: true
               color: panel.accent
             }
-            Caption {
-              Layout.fillWidth: true
-              Layout.minimumWidth: 0
-              text: card.device.name
-              font.bold: true
-            }
+            DeviceName { text: card.device.name }
             Caption {
               text: card.device.total ? (card.cpu ? "RAM  " : "VRAM  ") +
                     panel.tr.t("memory").arg(Commons.I18n.formatNumber(card.device.used/1024,1))
@@ -84,7 +95,7 @@ Item {
           Rectangle {
             id: meter
             Layout.fillWidth: true
-            implicitHeight: Style.space(6)
+            implicitHeight: Style.space(4)
             radius: height/2
             visible: card.device.total > 0
             color: Qt.alpha(panel.ink,0.11)
@@ -129,29 +140,14 @@ Item {
                 radius: width/2
                 color: panel.tint(worker.index)
               }
-              Caption {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                id: workerLabel
-                text: worker.info.name
-                MouseArea {
-                  id: workerHover
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  acceptedButtons: Qt.NoButton
-                  PanelToolTip {
-                    visible: workerHover.containsMouse && workerLabel.truncated
-                    text: worker.info.name
-                  }
-                }
-              }
+              DeviceName { text: worker.info.name }
               Caption {
                 visible: worker.info.shared > 0
                 opacity: 0.75
                 text: "GTT  " + panel.amount(worker.info.shared)
               }
               Caption {
-                font.bold: true
+                opacity: 0.85
                 text: (worker.info.estimated ? "≈ " : "") + (card.cpu ? "RSS  " : "VRAM  ") + panel.amount(worker.info.used)
               }
             }

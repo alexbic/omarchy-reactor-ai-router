@@ -1,0 +1,45 @@
+[Unit]
+Description=Reactor read-only ZeroTier network status
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+User=zerotier-one
+ExecStart=/usr/bin/zerotier-cli listnetworks -j
+Environment=LC_ALL=C PATH=/usr/bin
+UnsetEnvironment=HOME LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+StandardInput=null
+StandardOutput=socket
+StandardError=null
+TimeoutStartSec=1s
+RuntimeMaxSec=1s
+TimeoutStopSec=100ms
+UMask=0077
+LimitCORE=0
+TasksMax=8
+MemoryMax=64M
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_INET AF_INET6
+SocketBindDeny=any
+IPAddressDeny=any
+IPAddressAllow=localhost

@@ -1,0 +1,45 @@
+[Unit]
+Description=Reactor read-only VPN observer
+Requires=reactor-network-helper.socket
+After=reactor-network-helper.socket
+
+[Service]
+Type=exec
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -IBS /usr/local/lib/reactor-network-helper/network_helper.py
+Restart=on-failure
+RestartSec=3s
+StandardInput=null
+StandardOutput=null
+StandardError=null
+UMask=0077
+LimitCORE=0
+TasksMax=128
+MemoryMax=256M
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Use the host links, local daemon sockets and ZeroTier's loopback API only.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SocketBindDeny=any
+IPAddressDeny=any
+IPAddressAllow=localhost
